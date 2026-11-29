@@ -47,6 +47,8 @@ MAX_COILERS = 3
 UTILITY_WATER = "water"
 UTILITY_POWER = "power"
 UTILITY_KINDS = (UTILITY_WATER, UTILITY_POWER)
+UTILITY_RATE_UNITS = {UTILITY_WATER: "m³/h", UTILITY_POWER: "kW"}
+UTILITY_QUANTITY_UNITS = {UTILITY_WATER: "m³", UTILITY_POWER: "kWh"}
 WHEN_OCCUPY = "occupy"
 WHEN_ROLLING = "rolling"
 UTILITY_WHENS = (WHEN_OCCUPY, WHEN_ROLLING)
@@ -322,12 +324,18 @@ class UtilityRecipe:
     ``rate`` is m³/h for water and kW for power. ``when`` is ``occupy`` (the
     occupancy footprint) or ``rolling`` (stand occupancy only). Coiler spans
     with ``working=False`` (strip passing an unassigned mandrel) do not consume.
+
+    ``label`` names the consumer in the utilities output. Empty means the
+    Layout label of the equipment. Recipes of the same utility that end up with
+    the same name are one consumer: their rates and totals add. Recipes with
+    different names stay separate, even on the same equipment.
     """
 
     equipment_id: str
     utility: str
     rate: float
     when: str = WHEN_OCCUPY
+    label: str = ""
 
 
 @dataclass(frozen=True)
@@ -392,6 +400,16 @@ class Case:
         if not cid:
             return None
         return self.line.get(cid)
+
+    def consumer_name(self, recipe: UtilityRecipe) -> str:
+        """Name a utility recipe is shown under: its label, else the Layout label."""
+        label = recipe.label.strip()
+        if label:
+            return label
+        try:
+            return self.line.get(recipe.equipment_id).display
+        except ModelError:
+            return recipe.equipment_id
 
 
 @dataclass(frozen=True)

@@ -1,4 +1,5 @@
-"""Pacing studies: gap versus pacing curve, minimum pacing, robustness.
+"""Pacing studies: gap versus pacing curve, minimum pacing, robustness, and
+peak simultaneous utility consumption versus pacing.
 
 In open-loop mode the pieces are decoupled: every product is simulated once and
 the copies are obtained by shifting the trajectories in time. This makes it
@@ -8,12 +9,14 @@ draws.
 
 from __future__ import annotations
 
+import math
 import random
 from dataclasses import dataclass, replace
 
 from .analysis import GapAnalysis, analyse_sequence
-from .model import Case, Product, harmonise_tandem_speeds
+from .model import UTILITY_KINDS, Case, Product, harmonise_tandem_speeds
 from .simulate import PieceResult, shift_result, simulate_piece
+from .utilities import UtilityPeak, analyse_utilities
 
 
 def base_results(case: Case) -> dict[tuple[str, str], PieceResult]:
@@ -252,3 +255,129 @@ def monte_carlo(
         min_gaps=tuple(min_gaps),
         errors=errors,
     )
+
+
+@dataclass(frozen=True)
+class UtilityPeakPoint:
+    """Peak simultaneous consumption of every utility at one pacing."""
+
+    pacing: float
+    n_pieces: int
+    """Pieces needed at this pacing to reach the periodic regime."""
+    peaks: tuple[UtilityPeak, ...]
+
+    def peak(self, utility: str) -> UtilityPeak:
+        for peak in self.peaks:
+            if peak.utility == utility:
+                return peak
+        return UtilityPeak(utility, 0.0)
+
+
+@dataclass(frozen=True)
+class UtilityPeakStudy:
+    """Peak simultaneous consumption as a function of the pacing."""
+
+    utilities: tuple[str, ...]
+    """Utilities with at least one recipe, in the order of ``UTILITY_KINDS``."""
+    points: tuple[UtilityPeakPoint, ...]
+    pacing_min: float | None = None
+    """Lower bound of the scan: the minimum feasible pacing. None when no
+    feasible pacing was found, in which case there are no points."""
+    product_cycle: tuple[str, ...] = ()
+    coiler_cycle: tuple[str, ...] = ()
+
+    @property
+    def empty(self) -> bool:
+        return not self.points or not self.utilities
+
+
+def regime_pieces(
+    case: Case,
+    base: dict[tuple[str, str], PieceResult],
+    pacing: float,
+    product_cycle: tuple[str, ...],
+) -> int:
+    """Pieces to simulate so that the sequence shows its periodic regime.
+
+    The pattern of products and coilers repeats every ``period`` pieces. A
+    piece is busy for at most ``busy`` seconds, so at any instant no more than
+    ``busy / pacing`` earlier pieces are still on the line. One full period
+    with all of them present needs ``period + floor(busy / pacing) + 1``
+    pieces. Rates are not negative, so the start and the end of the sequence,
+    where some pieces are missing, never exceed that regime.
+    """
+    coilers = list(dict.fromkeys(case.coiler_cycle)) or [""]
+    spans = [
+        o
+        for product_id in dict.fromkeys(product_cycle)
+        for cid in coilers
+        for o in base[(product_id, cid)].occupancy
+    ]
+    busy = max(o.t_out for o in spans) - min(o.t_in for o in spans) if spans else 0.0
+    period = math.lcm(len(product_cycle), len(case.coiler_cycle) or 1)
+    return period + int(busy // pacing) + 1
+
+
+def utility_peaks_vs_pacing(
+    case: Case,
+    base: dict[tuple[str, str], PieceResult] | None = None,
+    pacing_min: float | None = None,
+    pacing_max: float | None = None,
+    steps: int | None = None,
+    product_cycle: tuple[str, ...] | None = None,
+) -> UtilityPeakStudy:
+    """Maximum simultaneous consumption of each utility versus the pacing.
+
+    At every pacing the cached single-piece results are shifted in time, the
+    recipes are applied and the maximum over time of the summed rate is taken,
+    per utility. Spans with ``working=False`` do not consume, as everywhere.
+
+    The scan starts at the minimum feasible pacing (``pacing_min``, computed
+    with ``min_feasible_pacing`` when not given) and ends at ``pacing_max``
+    (default: the upper bound of the gap scan) in ``steps`` points (default:
+    the number of points of the gap scan).
+
+    ``product_cycle`` is the repeating product pattern (default: the piece
+    sequence of the case). It is repeated, together with the coiler cycle, for
+    as many pieces as the periodic regime needs: the result is the peak of
+    steady production, not of the first few pieces.
+    """
+    utilities = tuple(
+        u for u in UTILITY_KINDS if any(r.utility == u for r in case.utilities)
+    )
+    cycle = tuple(product_cycle or case.piece_products)
+    study = UtilityPeakStudy(
+        utilities=utilities, points=(), product_cycle=cycle, coiler_cycle=case.coiler_cycle
+    )
+    if not utilities:
+        return study
+
+    base = base or base_results(case)
+    if pacing_min is None:
+        best = min_feasible_pacing(case, base)
+        if best is None:
+            return study
+        pacing_min = best.pacing
+    if pacing_min <= 0.0:
+        raise ValueError("the lower bound of the pacing scan must be positive")
+
+    settings = case.settings
+    upper = max(pacing_min, settings.pacing_scan_max if pacing_max is None else pacing_max)
+    count = max(2, settings.pacing_scan_steps if steps is None else steps)
+    if upper <= pacing_min:
+        pacings = [pacing_min]
+    else:
+        pacings = [pacing_min + (upper - pacing_min) * i / (count - 1) for i in range(count)]
+
+    points: list[UtilityPeakPoint] = []
+    for pacing in pacings:
+        n_pieces = regime_pieces(case, base, pacing, cycle)
+        products = tuple(cycle[i % len(cycle)] for i in range(n_pieces))
+        extended = replace(
+            case, settings=replace(settings, n_pieces=n_pieces, piece_products=products)
+        )
+        usage = analyse_utilities(extended, sequence(extended, base, pacing))
+        points.append(
+            UtilityPeakPoint(pacing, n_pieces, tuple(usage.peak(u) for u in utilities))
+        )
+    return replace(study, points=tuple(points), pacing_min=pacing_min)
