@@ -179,7 +179,17 @@ UTILITY_COLUMNS = [
         "occupancy only (bite to tail-out, or the stand footprint if "
         "occupy_before_m / occupy_after_m are set). rolling is valid on stands only",
     ),
+    (
+        "label",
+        "Optional name of this consumer in the utilities output (tables, charts, "
+        "Excel results). Empty = the Layout label of the equipment. Rows of the "
+        "same utility with the same name add up into one entry; rows with "
+        "different names stay separate, also on the same equipment",
+    ),
 ]
+
+# optional on this sheet only: the name is also a required column of other sheets
+UTILITY_OPTIONAL_COLUMNS = frozenset({"label"})
 
 SIM_KEYS = [
     ("pacing_s", 170.0, "Nominal cadence between one piece and the next, s"),
@@ -524,6 +534,34 @@ GUIDE_TEXT = [
         "footprint (descalers, coilers, coilbox, stands). when=rolling is stands only. "
         "A coiler that is only a passage (strip covering an unassigned mandrel) does "
         "not consume water or power.",
+        False,
+    ),
+    (
+        "label is optional and names the consumer in the utilities output: tables, "
+        "charts, hover text and the Excel results. Empty means the Layout label of the "
+        "equipment. Use it when one item of equipment carries several consumers: the "
+        "water of an on-board descaler attached to a roughing stand can show as "
+        "On-board descaler, and the motor of that same stand under another name.",
+        False,
+    ),
+    (
+        "Rows of the same utility that end up with the same name are ONE consumer: "
+        "their rates add while the condition of each row holds and their totals add, "
+        "also when the rows sit on different equipment. Rows with different names stay "
+        "separate, also on the same equipment. Names are compared exactly, after "
+        "removing the spaces at both ends. Water and power never merge: the same name "
+        "on both gives one entry for each.",
+        False,
+    ),
+    (
+        "Peak versus pacing. The Occupancy tab of the app and the UtilityPeaks sheet "
+        "of the Excel results (hsmpace run --scan) give the maximum simultaneous "
+        "consumption of each utility as a function of the pacing: at every pacing, the "
+        "largest value over time of the summed rate of all its consumers. The scan "
+        "starts at the minimum feasible pacing and ends at pacing_scan_max_s, in "
+        "pacing_scan_steps points; both can be changed in the app. The product and "
+        "coiler cycles are repeated for as many pieces as steady production needs, so "
+        "the result does not depend on n_pieces.",
         False,
     ),
     (

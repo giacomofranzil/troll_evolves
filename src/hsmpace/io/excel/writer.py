@@ -219,7 +219,13 @@ def write_case(case: Case, path: str | Path, include_data: bool = True) -> Path:
     if include_data:
         for row, recipe in enumerate(case.utilities, start=2):
             for col, value in enumerate(
-                [recipe.equipment_id, recipe.utility, recipe.rate, recipe.when],
+                [
+                    recipe.equipment_id,
+                    recipe.utility,
+                    recipe.rate,
+                    recipe.when,
+                    recipe.label or None,
+                ],
                 start=1,
             ):
                 ws.cell(row=row, column=col, value=value)

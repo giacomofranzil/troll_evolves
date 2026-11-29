@@ -71,7 +71,13 @@ class _Collector:
 class _Table:
     """Tabular sheet with the header on row 1."""
 
-    def __init__(self, ws: Any, columns: list[str], issues: _Collector) -> None:
+    def __init__(
+        self,
+        ws: Any,
+        columns: list[str],
+        issues: _Collector,
+        optional: frozenset[str] = frozenset(),
+    ) -> None:
         self.ws = ws
         self.name = ws.title
         self.issues = issues
@@ -82,7 +88,7 @@ class _Table:
                 header[str(value).strip()] = col
         self.header = header
         for name in columns:
-            if name not in header and name not in S.OPTIONAL_COLUMNS:
+            if name not in header and name not in S.OPTIONAL_COLUMNS | optional:
                 issues.add(self.name, "1", f"missing column: {name!r}")
 
     def rows(self) -> list[int]:
@@ -583,7 +589,9 @@ def _read_settings(
 def _read_utilities(
     ws: Any, issues: _Collector, locations: dict[str, tuple[str, str]]
 ) -> list[UtilityRecipe]:
-    table = _Table(ws, [c[0] for c in S.UTILITY_COLUMNS], issues)
+    table = _Table(
+        ws, [c[0] for c in S.UTILITY_COLUMNS], issues, S.UTILITY_OPTIONAL_COLUMNS
+    )
     out: list[UtilityRecipe] = []
     for i, row in enumerate(table.rows()):
         locations[f"utility:{i}"] = (table.name, table.ref(row, "equipment_id"))
@@ -594,6 +602,7 @@ def _read_utilities(
                 utility=table.text(row, "utility").lower(),
                 rate=table.number(row, "rate", minimum=0.0) or 0.0,
                 when=when_raw or WHEN_OCCUPY,
+                label=table.text(row, "label", required=False),
             )
         )
     return out

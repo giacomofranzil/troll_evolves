@@ -10,20 +10,26 @@ from __future__ import annotations
 from pathlib import Path
 
 from openpyxl import Workbook
+from openpyxl.chart import Reference, ScatterChart, Series
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
+from openpyxl.worksheet.worksheet import Worksheet
 
 from ...core.analysis import GapAnalysis, mass_balance
-from ...core.model import Case, MassFlowDeviation
+from ...core.model import UTILITY_POWER, UTILITY_WATER, Case, MassFlowDeviation
 from ...core.simulate import PieceResult
-from ...core.studies import MonteCarloResult, PacingPoint
+from ...core.studies import MonteCarloResult, PacingPoint, UtilityPeakStudy
 from ...core.utilities import analyse_utilities
 
 _HEADER_FILL = PatternFill("solid", fgColor="1F3864")
 _HEADER_FONT = Font(color="FFFFFF", bold=True)
 
+# plain ASCII units, as in the rest of the workbook
+_RATE_UNITS = {UTILITY_WATER: "m3/h", UTILITY_POWER: "kW"}
+_QUANTITY_UNITS = {UTILITY_WATER: "m3", UTILITY_POWER: "kWh"}
 
-def _table(wb: Workbook, title: str, header: list[str], rows: list[list]) -> None:
+
+def _table(wb: Workbook, title: str, header: list[str], rows: list[list]) -> Worksheet:
     ws = wb.create_sheet(title)
     for col, name in enumerate(header, start=1):
         cell = ws.cell(row=1, column=col, value=name)
@@ -35,6 +41,51 @@ def _table(wb: Workbook, title: str, header: list[str], rows: list[list]) -> Non
         for c, value in enumerate(row, start=1):
             ws.cell(row=r, column=c, value=value)
     ws.freeze_panes = "A2"
+    return ws
+
+
+def _utility_peaks(wb: Workbook, study: UtilityPeakStudy) -> None:
+    """Peak simultaneous rate versus pacing: one table, one chart per utility."""
+    header = ["pacing [s]", "pieces in the regime"]
+    for utility in study.utilities:
+        unit = _RATE_UNITS.get(utility, "")
+        header += [f"peak {utility} [{unit}]", f"{utility} consumers at the peak"]
+    rows = []
+    for point in study.points:
+        row: list = [round(point.pacing, 2), point.n_pieces]
+        for utility in study.utilities:
+            peak = point.peak(utility)
+            row += [
+                round(peak.rate, 3),
+                " + ".join(f"{name} {rate:g}" for name, rate in peak.contributions),
+            ]
+        rows.append(row)
+    ws = _table(wb, "UtilityPeaks", header, rows)
+
+    last = len(rows) + 1
+    anchor_col = get_column_letter(len(header) + 2)
+    for i, utility in enumerate(study.utilities):
+        column = 3 + 2 * i
+        ws.column_dimensions[get_column_letter(column + 1)].width = 60
+        chart = ScatterChart()
+        chart.title = f"Peak simultaneous {utility} versus pacing"
+        chart.style = 13
+        chart.height = 8.5
+        chart.width = 18
+        chart.legend = None
+        chart.x_axis.title = "Pacing [s]"
+        chart.y_axis.title = f"Peak {utility} [{_RATE_UNITS.get(utility, '')}]"
+        chart.x_axis.delete = False
+        chart.y_axis.delete = False
+        chart.x_axis.scaling.min = float(int(study.points[0].pacing // 10) * 10)
+        series = Series(
+            Reference(ws, min_col=column, min_row=2, max_row=last),
+            Reference(ws, min_col=1, min_row=2, max_row=last),
+            title=f"peak {utility}",
+        )
+        series.marker.symbol = "none"
+        chart.series.append(series)
+        ws.add_chart(chart, f"{anchor_col}{2 + 18 * i}")
 
 
 def write_results(
@@ -46,6 +97,7 @@ def write_results(
     curve: list[PacingPoint] | None = None,
     min_pacing: PacingPoint | None = None,
     mc: MonteCarloResult | None = None,
+    utility_peaks: UtilityPeakStudy | None = None,
 ) -> Path:
     path = Path(path)
     wb = Workbook()
@@ -117,6 +169,7 @@ def write_results(
             [
                 "piece",
                 "equipment",
+                "consumer",
                 "utility",
                 "when",
                 "in [s]",
@@ -129,6 +182,7 @@ def write_results(
                 [
                     d.piece_id,
                     d.equipment_id,
+                    d.consumer,
                     d.utility,
                     d.when,
                     round(d.t_in, 2),
@@ -140,10 +194,37 @@ def write_results(
                 for d in usage.draws
             ]
             + [
-                ["TOTAL", "", "water", "", "", "", "", "m3", round(usage.water_m3, 4)],
-                ["TOTAL", "", "power", "", "", "", "", "kWh", round(usage.power_kwh, 4)],
+                ["TOTAL", "", "", "water", "", "", "", "", "m3", round(usage.water_m3, 4)],
+                ["TOTAL", "", "", "power", "", "", "", "", "kWh", round(usage.power_kwh, 4)],
             ],
         )
+        _table(
+            wb,
+            "UtilityConsumers",
+            [
+                "consumer",
+                "utility",
+                "equipment",
+                "peak rate",
+                "rate unit",
+                "quantity",
+                "quantity unit",
+            ],
+            [
+                [
+                    c.consumer,
+                    c.utility,
+                    ", ".join(c.equipment_ids),
+                    round(c.peak, 3),
+                    _RATE_UNITS.get(c.utility, ""),
+                    round(c.quantity, 4),
+                    _QUANTITY_UNITS.get(c.utility, ""),
+                ]
+                for c in usage.consumers
+            ],
+        )
+    if utility_peaks is not None and not utility_peaks.empty:
+        _utility_peaks(wb, utility_peaks)
 
     _table(
         wb,

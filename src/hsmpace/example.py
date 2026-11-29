@@ -51,7 +51,13 @@ _UTILITIES = [
     # 120 L/s and 80 L/s expressed as m³/h: 120 * 3.6 = 432, 80 * 3.6 = 288
     UtilityRecipe("DS1", "water", 432.0, WHEN_OCCUPY),
     UtilityRecipe("DS2", "water", 288.0, WHEN_OCCUPY),
-    UtilityRecipe("R1", "power", 8000.0, WHEN_ROLLING),
+    # a label names the consumer instead of the Layout label of the stand; the
+    # two on-board descalers share one name, so they show as a single entry
+    UtilityRecipe("R1", "water", 180.0, WHEN_ROLLING, label="On-board descaler"),
+    UtilityRecipe("R2", "water", 180.0, WHEN_ROLLING, label="On-board descaler"),
+    # two consumers of the same utility on R1, kept apart by their names
+    UtilityRecipe("R1", "power", 8000.0, WHEN_ROLLING, label="R1 main drive"),
+    UtilityRecipe("R1", "power", 600.0, WHEN_ROLLING, label="Edger E1 drive"),
     UtilityRecipe("R2", "power", 9000.0, WHEN_ROLLING),
     UtilityRecipe("F1", "power", 6000.0, WHEN_ROLLING),
     UtilityRecipe("F2", "power", 5500.0, WHEN_ROLLING),

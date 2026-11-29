@@ -14,6 +14,8 @@ from .model import (
     FWD,
     REV,
     MILL_HSM,
+    UTILITY_QUANTITY_UNITS,
+    UTILITY_RATE_UNITS,
     Case,
     Equipment,
     Line,
@@ -27,7 +29,7 @@ from .model import (
     WHEN_OCCUPY,
 )
 from .simulate import PieceResult
-from .studies import MonteCarloResult, PacingPoint
+from .studies import MonteCarloResult, PacingPoint, UtilityPeakStudy
 from .utilities import analyse_utilities
 
 CONTRACT_VERSION = "1"
@@ -154,6 +156,7 @@ def case_to_dict(case: Case) -> dict:
                 "utility": u.utility,
                 "rate": u.rate,
                 "when": u.when,
+                "label": u.label,
             }
             for u in case.utilities
         ],
@@ -272,6 +275,7 @@ def case_from_dict(data: dict) -> Case:
             utility=str(u.get("utility", "")).lower(),
             rate=float(u.get("rate", 0.0) or 0.0),
             when=str(u.get("when") or WHEN_OCCUPY).lower(),
+            label=str(u.get("label") or "").strip(),
         )
         for u in data.get("utilities", [])
     )
@@ -354,6 +358,7 @@ def report_to_dict(
     curve: list[PacingPoint] | None = None,
     min_pacing: PacingPoint | None = None,
     mc: MonteCarloResult | None = None,
+    utility_peaks: UtilityPeakStudy | None = None,
 ) -> dict:
     report: dict[str, Any] = {
         "contract_version": CONTRACT_VERSION,
@@ -407,6 +412,7 @@ def report_to_dict(
                 {
                     "piece_id": d.piece_id,
                     "equipment_id": d.equipment_id,
+                    "consumer": d.consumer,
                     "utility": d.utility,
                     "when": d.when,
                     "t_in_s": d.t_in,
@@ -415,6 +421,42 @@ def report_to_dict(
                     "quantity": d.quantity,
                 }
                 for d in usage.draws
+            ],
+            "consumers": [
+                {
+                    "consumer": c.consumer,
+                    "utility": c.utility,
+                    "equipment_ids": list(c.equipment_ids),
+                    "peak_rate": c.peak,
+                    "rate_unit": UTILITY_RATE_UNITS.get(c.utility, ""),
+                    "quantity": c.quantity,
+                    "quantity_unit": UTILITY_QUANTITY_UNITS.get(c.utility, ""),
+                }
+                for c in usage.consumers
+            ],
+        }
+    if utility_peaks is not None and not utility_peaks.empty:
+        report["utility_peaks"] = {
+            "pacing_min_s": utility_peaks.pacing_min,
+            "product_cycle": list(utility_peaks.product_cycle),
+            "coiler_cycle": list(utility_peaks.coiler_cycle),
+            "rate_units": {u: UTILITY_RATE_UNITS.get(u, "") for u in utility_peaks.utilities},
+            "points": [
+                {
+                    "pacing_s": point.pacing,
+                    "n_pieces": point.n_pieces,
+                    "peaks": {
+                        peak.utility: {
+                            "rate": peak.rate,
+                            "consumers": [
+                                {"consumer": name, "rate": rate}
+                                for name, rate in peak.contributions
+                            ],
+                        }
+                        for peak in point.peaks
+                    },
+                }
+                for point in utility_peaks.points
             ],
         }
     return report
