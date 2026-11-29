@@ -14,7 +14,12 @@ from pathlib import Path
 import streamlit as st
 
 from hsmpace.core.analysis import analyse_sequence, mass_balance
-from hsmpace.core.model import Case, harmonise_tandem_speeds
+from hsmpace.core.model import (
+    UTILITY_QUANTITY_UNITS,
+    UTILITY_RATE_UNITS,
+    Case,
+    harmonise_tandem_speeds,
+)
 from hsmpace.core.simulate import PieceResult
 from hsmpace.core.studies import (
     base_results,
@@ -22,6 +27,7 @@ from hsmpace.core.studies import (
     min_feasible_pacing,
     monte_carlo,
     sequence,
+    utility_peaks_vs_pacing,
 )
 from hsmpace.core.tracking import parse_tracking
 from hsmpace.core.utilities import analyse_utilities
@@ -35,6 +41,7 @@ from hsmpace.viz import (
     monte_carlo_figure,
     pacing_curve_figure,
     space_time_figure,
+    utility_peak_figure,
     utility_rate_figure,
 )
 
@@ -103,10 +110,12 @@ def _template_bytes(with_data: bool) -> bytes:
     return payload
 
 
-def _results_bytes(case, results, analyses, deviations, curve, min_pacing, mc) -> bytes:
+def _results_bytes(
+    case, results, analyses, deviations, curve, min_pacing, mc, peaks=None
+) -> bytes:
     with tempfile.NamedTemporaryFile(suffix=".xlsx", delete=False) as handle:
         path = Path(handle.name)
-    write_results(path, case, results, analyses, deviations, curve, min_pacing, mc)
+    write_results(path, case, results, analyses, deviations, curve, min_pacing, mc, peaks)
     payload = path.read_bytes()
     path.unlink(missing_ok=True)
     return payload
@@ -294,6 +303,14 @@ def main() -> None:
         with st.spinner(f"Monte Carlo over {int(mc_runs)} runs..."):
             mc = monte_carlo(case, pacing=pacing, runs=int(mc_runs))
 
+    # the repeating pattern, not its first n_pieces: the peak study extends it
+    product_cycle = (
+        (chosen_product,)
+        if chosen_product is not None
+        else settings.piece_products or (case.products[0].id,)
+    )
+    peaks = None
+
     assignment = ", ".join(f"{r.piece_id}→{r.coiler_id or '-'}" for r in results)
     default_note = case.default_coiler_note
     origin = "default cycle" if default_note else "repeating cycle from the workbook"
@@ -439,12 +456,33 @@ def main() -> None:
                 "Rates are piecewise constant on occupancy: water in m³/h, power in kW. "
                 "Overlapping pieces add. Totals are the integral over the simulated "
                 "sequence (m³ and kWh), not a plant shift. rolling recipes apply only "
-                "to stands. A coiler occupied only as passage does not consume."
+                "to stands. A coiler occupied only as passage does not consume. "
+                "Each band is one consumer, named by the label of its Utilities row "
+                "or, when that is empty, by the Layout label of the equipment. Rows "
+                "of the same utility with the same name are one consumer and add up; "
+                "different names stay separate, also on the same equipment."
+            )
+            st.dataframe(
+                [
+                    {
+                        "consumer": c.consumer,
+                        "utility": c.utility,
+                        "equipment": ", ".join(c.equipment_ids),
+                        "peak rate": round(c.peak, 1),
+                        "rate unit": UTILITY_RATE_UNITS.get(c.utility, ""),
+                        "quantity": round(c.quantity, 2),
+                        "quantity unit": UTILITY_QUANTITY_UNITS.get(c.utility, ""),
+                    }
+                    for c in usage.consumers
+                ],
+                width="stretch",
+                hide_index=True,
             )
             st.dataframe(
                 [
                     {
                         "piece": d.piece_id,
+                        "consumer": d.consumer,
                         "equipment": d.equipment_id,
                         "utility": d.utility,
                         "when": d.when,
@@ -458,6 +496,79 @@ def main() -> None:
                 width="stretch",
                 hide_index=True,
             )
+
+            st.subheader("Peak simultaneous consumption versus pacing")
+            if min_pacing is None:
+                st.info(
+                    "No feasible pacing in the scanned range, so the study has no "
+                    "lower bound. Raise pacing_scan_max_s on the Simulation sheet."
+                )
+            else:
+                cols_p = st.columns(2)
+                scan_max = cols_p[0].number_input(
+                    "Upper bound of the scan [s]",
+                    min_value=1.0,
+                    value=max(1.0, float(settings.pacing_scan_max)),
+                    step=10.0,
+                    help="Default: pacing_scan_max_s of the Simulation sheet. The scan "
+                    "starts at the minimum feasible pacing.",
+                )
+                scan_steps = cols_p[1].number_input(
+                    "Points in the scan",
+                    min_value=2,
+                    max_value=2000,
+                    value=max(2, min(2000, int(settings.pacing_scan_steps))),
+                    step=1,
+                    help="Default: pacing_scan_steps of the Simulation sheet.",
+                )
+                if scan_max <= min_pacing.pacing:
+                    st.warning(
+                        "The upper bound is not above the minimum feasible pacing "
+                        f"({min_pacing.pacing:.1f} s): the scan has a single point."
+                    )
+                peaks = utility_peaks_vs_pacing(
+                    case,
+                    base,
+                    pacing_min=min_pacing.pacing,
+                    pacing_max=float(scan_max),
+                    steps=int(scan_steps),
+                    product_cycle=product_cycle,
+                )
+                st.plotly_chart(
+                    utility_peak_figure(peaks, pacing), width="stretch", config=PLOT_CONFIG
+                )
+                st.caption(
+                    "For every pacing from the minimum feasible one to the upper bound: "
+                    "the largest value over time of the summed rate of all the consumers "
+                    "of a utility. The product and coiler cycles are repeated for as many "
+                    "pieces as steady production needs, so the curve does not depend on "
+                    "Pieces in sequence and can sit above the charts of the simulated "
+                    "sequence. Hover a point to see which consumers draw at the peak."
+                )
+                with st.expander("Table of the scan"):
+                    st.dataframe(
+                        [
+                            {
+                                "pacing [s]": round(point.pacing, 1),
+                                "pieces in the regime": point.n_pieces,
+                                **{
+                                    f"peak {u} [{UTILITY_RATE_UNITS[u]}]": round(
+                                        point.peak(u).rate, 1
+                                    )
+                                    for u in peaks.utilities
+                                },
+                                **{
+                                    f"{u} consumers at the peak": ", ".join(
+                                        name for name, _rate in point.peak(u).contributions
+                                    )
+                                    for u in peaks.utilities
+                                },
+                            }
+                            for point in peaks.points
+                        ],
+                        width="stretch",
+                        hide_index=True,
+                    )
 
     with tabs[4]:
         piece_ids = [r.piece_id for r in results]
@@ -566,7 +677,9 @@ def main() -> None:
         st.subheader("Export")
         st.download_button(
             "Download the results as Excel",
-            data=_results_bytes(case, results, analyses, deviations, curve, min_pacing, mc),
+            data=_results_bytes(
+                case, results, analyses, deviations, curve, min_pacing, mc, peaks
+            ),
             file_name="hsmpace_results.xlsx",
             mime=XLSX_MIME,
         )
