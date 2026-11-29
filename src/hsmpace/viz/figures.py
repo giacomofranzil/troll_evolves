@@ -500,7 +500,8 @@ def utility_rate_figure(report: UtilityReport, utility: str) -> go.Figure:
     """Piecewise-constant instantaneous rate of one utility over the sequence.
 
     The consumers are stacked under their names (recipe label, else the Layout
-    label); the line on top is their sum.
+    label); the line on top is their sum, and its hover text lists the
+    consumers drawing at that instant.
     """
     series = report.series(utility)
     unit = UTILITY_RATE_UNITS.get(utility, "")
@@ -521,7 +522,8 @@ def utility_rate_figure(report: UtilityReport, utility: str) -> go.Figure:
             y=0.5,
         )
         return _layout(fig, title, height=320)
-    for i, consumer in enumerate(report.consumers_of(utility)):
+    consumers = report.consumers_of(utility)
+    for i, consumer in enumerate(consumers):
         color = _CONSUMER_PALETTE[i % len(_CONSUMER_PALETTE)]
         fig.add_trace(
             go.Scatter(
@@ -532,7 +534,7 @@ def utility_rate_figure(report: UtilityReport, utility: str) -> go.Figure:
                 fillcolor=_rgba(color, 0.55),
                 stackgroup="consumers",
                 name=consumer.consumer,
-                hovertemplate=f"%{{y:.1f}} {unit}",
+                hoverinfo="skip",
             )
         )
     fig.add_trace(
@@ -542,14 +544,54 @@ def utility_rate_figure(report: UtilityReport, utility: str) -> go.Figure:
             mode="lines",
             line=dict(shape="hv", width=2, color="#222"),
             name="Total",
-            hovertemplate=f"%{{y:.1f}} {unit}",
+            customdata=[
+                "<br>".join(
+                    f"{c.consumer}: {c.series[i].rate:g} {unit}"
+                    for c in consumers
+                    if c.series[i].rate > 0.0
+                )
+                or "no consumer"
+                for i in range(len(series))
+            ],
+            hovertemplate=f"t %{{x:.1f}} s<br>total %{{y:.1f}} {unit}"
+            "<br>%{customdata}<extra></extra>",
         )
     )
-    _layout(fig, title, height=380)
-    fig.update_layout(hovermode="x unified")
-    fig.update_xaxes(title="Time [s]", hoverformat=".1f")
+    _layout(fig, title, height=400)
+    # one label per instant, on the total; the legend below the axis title
+    fig.update_layout(
+        hovermode="x",
+        margin=dict(b=120),
+        legend=dict(y=-0.32, traceorder="normal"),
+    )
+    fig.update_xaxes(title="Time [s]")
     fig.update_yaxes(title=ylabel)
     return fig
+
+
+def _pacing_marks(
+    study: UtilityPeakStudy, current_pacing: float | None
+) -> list[tuple[float, dict, str]]:
+    """Vertical lines of the peak chart: minimum feasible and current pacing."""
+    marks: list[tuple[float, dict, str]] = []
+    if study.pacing_min is not None:
+        marks.append(
+            (
+                study.pacing_min,
+                dict(color="#2ca02c", width=1.5, dash="dot"),
+                f"minimum pacing {study.pacing_min:.1f} s",
+            )
+        )
+    lo, hi = study.points[0].pacing, study.points[-1].pacing
+    if current_pacing is not None and lo <= current_pacing <= hi:
+        marks.append(
+            (
+                current_pacing,
+                dict(color="#333", width=1.2),
+                f"current pacing {current_pacing:.0f} s",
+            )
+        )
+    return marks
 
 
 def utility_peak_figure(
@@ -594,8 +636,8 @@ def utility_peak_figure(
                     or "no consumer"
                     for peak in peaks
                 ],
-                hovertemplate=f"pacing %{{x:.1f}} s<br>peak %{{y:.1f}} {unit}"
-                "<br>%{customdata}<extra>" + name + "</extra>",
+                hovertemplate=f"pacing %{{x:.1f}} s<br>peak {name.lower()} %{{y:.1f}} {unit}"
+                "<br>%{customdata}<extra></extra>",
             ),
             row=row,
             col=1,
@@ -603,29 +645,25 @@ def utility_peak_figure(
         fig.update_yaxes(
             title=f"Peak {name.lower()} [{unit}]", rangemode="tozero", row=row, col=1
         )
-        marks = []
-        if study.pacing_min is not None:
-            marks.append(
-                (
-                    study.pacing_min,
-                    dict(color="#2ca02c", width=1.5, dash="dot"),
-                    f"minimum pacing {study.pacing_min:.1f} s",
-                )
-            )
-        if current_pacing is not None and pacings[0] <= current_pacing <= pacings[-1]:
-            marks.append(
-                (
-                    current_pacing,
-                    dict(color="#333", width=1.2),
-                    f"current pacing {current_pacing:.0f} s",
-                )
-            )
-        for (x, line, text), where in zip(marks, ("bottom right", "top right")):
-            # the label once, on the top panel; the line on every panel
-            note = dict(annotation_text=text, annotation_position=where) if row == 1 else {}
-            fig.add_vline(x=x, line=line, row=row, col=1, **note)
+        for x, line, _text in _pacing_marks(study, current_pacing):
+            fig.add_vline(x=x, line=line, row=row, col=1)
 
-    _layout(fig, title, height=260 * rows + 120)
+    _layout(fig, title, height=260 * rows + 130, top=100)
     fig.update_layout(showlegend=False)
     fig.update_xaxes(title="Pacing [s]", row=rows, col=1)
+    # the labels of the vertical lines sit above the top panel, on two levels,
+    # so that they cover neither the curves nor each other
+    for level, (x, line, text) in enumerate(_pacing_marks(study, current_pacing)):
+        fig.add_annotation(
+            x=x,
+            xref="x",
+            y=1.0,
+            yref="paper",
+            yshift=4 + 15 * level,
+            text=text,
+            showarrow=False,
+            xanchor="left",
+            yanchor="bottom",
+            font=dict(size=11, color=line["color"]),
+        )
     return fig

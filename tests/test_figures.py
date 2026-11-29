@@ -189,10 +189,21 @@ def test_utility_rate_figure_stacks_the_consumers_under_their_names():
     assert list(total.x) == list(stacked[0].x), "stacking needs shared instants"
     for i, value in enumerate(total.y):
         assert value == pytest.approx(sum(t.y[i] for t in stacked))
-    # the hover lists every consumer of that instant by name, with its unit
-    assert water.layout.hovermode == "x unified"
-    assert all("m³/h" in t.hovertemplate for t in water.data)
-    assert all("kW" in t.hovertemplate for t in power.data)
+    # one hover label per instant, on the total: the consumers drawing then, by name
+    assert all(t.hoverinfo == "skip" for t in stacked)
+    assert "m³/h" in total.hovertemplate and "kW" in power.data[-1].hovertemplate
+    texts = list(total.customdata)
+    assert "Primary descaler: 432 m³/h" in texts
+    assert any(
+        "Finishing descaler: 288 m³/h" in text and "On-board descaler: 180 m³/h" in text
+        for text in texts
+    )
+    assert texts[-1] == "no consumer"
+    assert any(
+        "R1 main drive: 8000 kW<br>Edger E1 drive: 600 kW" in text
+        for text in power.data[-1].customdata
+    )
+    assert water.layout.legend.traceorder == "normal", "legend in the order of the sheet"
 
 
 def test_utility_peak_figure_has_one_panel_per_utility():
@@ -212,9 +223,13 @@ def test_utility_peak_figure_has_one_panel_per_utility():
     assert fig.layout.xaxis2.title.text == "Pacing [s]"
     assert "On-board descaler: 180 m³/h" in water.customdata[0]
     assert "R1 main drive: 8000 kW" in power.customdata[0]
-    notes = [a.text for a in fig.layout.annotations]
-    assert any(n.startswith("minimum pacing") for n in notes)
-    assert "current pacing 100 s" in notes
+    notes = {a.text: a for a in fig.layout.annotations}
+    minimum = next(a for text, a in notes.items() if text.startswith("minimum pacing"))
+    current = notes["current pacing 100 s"]
+    assert minimum.x == pytest.approx(study.pacing_min) and current.x == 100.0
+    # above the top panel and on two levels: they cover neither the curves nor each other
+    assert minimum.yref == current.yref == "paper" and minimum.y == current.y == 1.0
+    assert minimum.yshift != current.yshift
 
     outside = utility_peak_figure(study, current_pacing=50.0)
     assert not any("current pacing" in a.text for a in outside.layout.annotations)
