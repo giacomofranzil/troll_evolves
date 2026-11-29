@@ -374,6 +374,15 @@ acceleration of its stand.
   rate is piecewise constant; overlapping pieces add. Water rate is m³/h (integral in m³:
   `rate * duration / 3600`); power rate is kW (integral in kWh). `rolling` is
   valid on stands only. This is not part of the event loop.
+* **utility consumers**: every recipe has a consumer name, its optional `label` with the spaces at
+  both ends removed or, when that is empty, the Layout label of its equipment (the id when the label
+  is empty too). The output is grouped by `(utility, name)`: recipes of the same utility with the
+  same name are one consumer whose rate is the sum of the active recipes and whose total is the sum
+  of the totals, whatever equipment they sit on; recipes with different names stay separate, also on
+  the same equipment. The comparison is exact. The step series of a consumer and of the whole
+  utility share their instants, the union of the span ends of that utility. Spans are half open:
+  a span counts from `t_in` and no longer at `t_out`. The active spans are counted per rate and the
+  rate is recomputed from the counts at every instant, so it returns exactly to zero.
 * **intermediate material points**: not part of the event loop. After the run, `n` traces
   (`n ∈ {2, 3, 5, …, 21}`, default 2) are fixed material coordinates, equally spaced by
   volume along the released slab. For every event-loop interval the local point speed is the
@@ -445,6 +454,27 @@ and the copies are obtained by shifting the trajectories in time by `i * pacing`
   independently and the fraction of runs violating the threshold is counted. The perturbation must be
   applied **before** the mass flow balance, so that in the tandem only the perturbation of the master
   stand matters and the schedule stays physical.
+
+* **peak simultaneous consumption versus pacing**: for each utility with at least one recipe and for
+  each pacing of a scan, the maximum over time of the summed instantaneous rate of all its consumers.
+  The lower bound of the scan is the minimum feasible pacing above, the upper bound and the number
+  of points default to those of the gap scan. No new simulation is run: the cached single-piece
+  results are shifted and the recipes applied to their occupancy, so `working=false` spans do not
+  consume. The value sought is the peak of steady production, not of the first few pieces, so the
+  sequence is extended: the product cycle and the coiler cycle are repeated over
+
+  ```
+  n = period + floor(busy / pacing) + 1
+  period = lcm(len(product_cycle), len(coiler_cycle))
+  busy   = max(t_out) - min(t_in) over the occupancy of the single-piece results in use
+  ```
+
+  pieces. At any instant no more than `floor(busy / pacing) + 1` consecutive pieces are on the line
+  and the pattern repeats every `period` pieces, so `n` pieces contain one full period with every
+  earlier piece still present. Rates are not negative, so the start and the end of the sequence,
+  where some pieces are missing, cannot exceed that value. The consumers drawing at the peak are
+  reported with it. The curve is a staircase sampled at the scan points: a jump is located only to
+  within one step.
 
 ## 9. Costs
 

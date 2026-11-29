@@ -28,10 +28,14 @@ the minimum cadence at which pieces can enter the process.
   instants have the dispersion they have in the plant.
 * **Occupancy** as a Gantt chart of every device marked busy (stands, coilers, coilbox, descalers)
   and a full event log. Optional **utilities**: instantaneous water (m³/h) and electrical power (kW)
-  on those busy intervals, with totals in m³ and kWh over the simulated sequence. On the Occupancy
+  on those busy intervals, with totals in m³ and kWh over the simulated sequence. Every consumer
+  shows under its own name (see [Utilities](#utilities)). On the Occupancy
   Gantt a full bar is the machine working on that piece; slight transparency is the strip occupying
   the space (for example DC1 while coiling on DC2), so that mandrel cannot be booked but it does not
   consume as if coiling.
+* **Peak simultaneous consumption versus pacing**: for each utility, the maximum over time of the
+  summed rate of all its consumers, scanned from the minimum feasible pacing upwards. It is the
+  number that sizes a pump station or a feeder.
 * **Coilbox**, one per line, used or bypassed per product: when used, the piece shrinks to the axis,
   the original tail leaves first toward the finishing mill, and the gap while the box is busy is
   taken to the axis (or to the tail still on the roller tables, if that is closer).
@@ -181,7 +185,7 @@ in mm, speeds in m/s, times in s, accelerations in m/s2, water in m³/h, electri
 | `Products` | slab dimensions, and coilbox use (`YES` / `NO` / empty) plus threading, coiling, uncoiling speeds, `coilbox_thread_length_m` and `coilbox_delay_s` |
 | `PassSchedule` | per pass: stand, direction, reduction, widths, speed, reversing delay and clearance, approach speed, tandem master, zoom |
 | `Simulation` | pacing, number of pieces, product sequence, coiler cycle, minimum gap, roller table acceleration, final speed at the coiler, scan and Monte Carlo parameters |
-| `Utilities` | optional recipes: `equipment_id`, `utility` (`water` \| `power`), `rate` (m³/h or kW), `when` (`occupy` \| `rolling`). Older workbooks without the sheet still load |
+| `Utilities` | optional recipes: `equipment_id`, `utility` (`water` \| `power`), `rate` (m³/h or kW), `when` (`occupy` \| `rolling`), and an optional `label` naming the consumer. Older workbooks without the sheet, or without the `label` column, still load |
 
 The `kind` column decides what the model does with a row, and `group` is functional rather than
 informative: stands sharing a group label form a tandem, and inside it the pass flagged as `master`
@@ -196,6 +200,41 @@ Sections need not match the spacing between stands: a physical section can be sp
 at any notable point. An event that would fire while a pass is engaged is **deferred to
 disengagement**, because while rolling it is the mill that commands, not the roller table; putting
 `YES` in `during_pass` makes it apply anyway.
+
+### Utilities
+
+Each row of the `Utilities` sheet attaches one consumer to an item of equipment of the Layout. The
+optional `label` is the name that consumer gets in the utilities output: the stacked rate charts and
+their hover text, the per-consumer table, the list of draws and the Excel results.
+
+| `equipment_id` | `utility` | `rate` | `when` | `label` | shown as |
+|---|---|---|---|---|---|
+| `DS1` | `water` | 432 | `occupy` | | Primary descaler (the Layout label) |
+| `R1` | `water` | 180 | `rolling` | On-board descaler | On-board descaler |
+| `R2` | `water` | 180 | `rolling` | On-board descaler | On-board descaler (same entry as the row above) |
+| `R1` | `power` | 8000 | `rolling` | R1 main drive | R1 main drive |
+| `R1` | `power` | 600 | `rolling` | Edger E1 drive | Edger E1 drive |
+
+* An empty `label` keeps the Layout label of the equipment (or its id when that is empty too), so a
+  workbook written before the column existed gives the same result.
+* Rows of the same utility that end up with the **same name are one consumer**: their rates add
+  while the condition of each row holds and their totals add, also when the rows sit on different
+  equipment. The two on-board descalers above are one entry.
+* Rows with **different names stay separate**, also on the same equipment: R1 carries three entries
+  above, one of water and two of power.
+* Names are compared exactly, after removing the spaces at both ends. Water and power never merge:
+  the same name on both gives one entry for each.
+
+The **peak simultaneous consumption versus pacing** sits below the utility charts on the Occupancy
+tab, one panel per utility because the units differ. At every pacing the cached single-piece
+simulations are shifted in time, the recipes are applied, and the maximum over time of the summed
+rate is taken. The scan starts at the minimum feasible pacing found by the gap scan and ends at
+`pacing_scan_max_s`, in `pacing_scan_steps` points; both can be changed next to the chart. It follows
+the **Product** choice of the sidebar and, like every utility result, ignores a coiler that is only a
+passage. The product and coiler cycles are repeated for as many pieces as steady production needs,
+so the curve does not depend on the number of pieces of the sequence. `hsmpace run --scan` computes
+the same study, and the Excel results carry it on the `UtilityPeaks` sheet with one chart per
+utility.
 
 Every input error is reported with sheet, cell and reason:
 
@@ -238,12 +277,12 @@ src/hsmpace/
     kinematics.py   analytic segments, quadratic roots, difference of trajectories
     model.py        layout, sections, events, pass schedule, validation
     occupancy.py    busy intervals from [tail, head] vs station footprints
-    utilities.py    water and power from occupancy (post-process)
+    utilities.py    water and power from occupancy, per named consumer (post-process)
     coilbox.py      commanded speeds of the box (state stays in the event loop)
     coiler.py       tail waypoints for coiler slowdown and reversing stop
     simulate.py     event-driven simulator
     analysis.py     gap, geometric extremities, mass balance
-    studies.py      gap versus pacing curve, minimum pacing, Monte Carlo
+    studies.py      gap versus pacing curve, minimum pacing, Monte Carlo, utility peak versus pacing
     contract.py     JSON contract for input and output
     tracking.py     import of measured tracking
   plants/      mill-type adapters (HSM today)
