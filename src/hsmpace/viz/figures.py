@@ -603,24 +603,27 @@ def utility_peak_figure(
         fig.update_yaxes(
             title=f"Peak {name.lower()} [{unit}]", rangemode="tozero", row=row, col=1
         )
+        marks = []
         if study.pacing_min is not None:
-            fig.add_vline(
-                x=study.pacing_min,
-                line=dict(color="#2ca02c", width=1.5, dash="dot"),
-                annotation_text=f"minimum pacing {study.pacing_min:.1f} s" if row == 1 else None,
-                annotation_position="top right",
-                row=row,
-                col=1,
+            marks.append(
+                (
+                    study.pacing_min,
+                    dict(color="#2ca02c", width=1.5, dash="dot"),
+                    f"minimum pacing {study.pacing_min:.1f} s",
+                )
             )
         if current_pacing is not None and pacings[0] <= current_pacing <= pacings[-1]:
-            fig.add_vline(
-                x=current_pacing,
-                line=dict(color="#333", width=1.2),
-                annotation_text=f"current pacing {current_pacing:.0f} s" if row == 1 else None,
-                annotation_position="top right",
-                row=row,
-                col=1,
+            marks.append(
+                (
+                    current_pacing,
+                    dict(color="#333", width=1.2),
+                    f"current pacing {current_pacing:.0f} s",
+                )
             )
+        for (x, line, text), where in zip(marks, ("bottom right", "top right")):
+            # the label once, on the top panel; the line on every panel
+            note = dict(annotation_text=text, annotation_position=where) if row == 1 else {}
+            fig.add_vline(x=x, line=line, row=row, col=1, **note)
 
     _layout(fig, title, height=260 * rows + 120)
     fig.update_layout(showlegend=False)

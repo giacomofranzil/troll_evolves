@@ -8,7 +8,7 @@ from hsmpace.core.analysis import analyse_sequence
 from hsmpace.core.kinematics import Segment, Trajectory
 from hsmpace.core.model import harmonise_tandem_speeds
 from hsmpace.core.simulate import CoilboxMaterialKinematics, PieceResult
-from hsmpace.core.studies import base_results, sequence
+from hsmpace.core.studies import base_results, sequence, utility_peaks_vs_pacing
 from hsmpace.example import example_case
 from hsmpace.core.utilities import UtilityReport, analyse_utilities
 from hsmpace.viz.figures import (
@@ -16,6 +16,7 @@ from hsmpace.viz.figures import (
     gantt_figure,
     gap_figure,
     space_time_figure,
+    utility_peak_figure,
     utility_rate_figure,
 )
 
@@ -161,6 +162,85 @@ def test_utility_rate_figure_plots_the_step_series():
     empty = utility_rate_figure(UtilityReport((), (), (), 0.0, 0.0), "water")
     assert empty.layout.annotations
     assert "No consumption" in empty.layout.annotations[0].text
+
+
+def test_utility_rate_figure_stacks_the_consumers_under_their_names():
+    case, _ = harmonise_tandem_speeds(example_case())
+    results = sequence(case, base_results(case), case.settings.pacing)
+    usage = analyse_utilities(case, results)
+
+    water = utility_rate_figure(usage, "water")
+    assert [t.name for t in water.data] == [
+        "Primary descaler",
+        "Finishing descaler",
+        "On-board descaler",
+        "Total",
+    ]
+    power = utility_rate_figure(usage, "power")
+    names = [t.name for t in power.data]
+    assert names[:3] == ["R1 main drive", "Edger E1 drive", "Roughing stand R2"]
+    assert names[-1] == "Total"
+    assert "Roughing stand R1" not in names
+
+    stacked = [t for t in water.data if t.name != "Total"]
+    assert all(t.stackgroup == "consumers" and t.line.shape == "hv" for t in stacked)
+    total = water.data[-1]
+    assert total.stackgroup is None
+    assert list(total.x) == list(stacked[0].x), "stacking needs shared instants"
+    for i, value in enumerate(total.y):
+        assert value == pytest.approx(sum(t.y[i] for t in stacked))
+    # the hover lists every consumer of that instant by name, with its unit
+    assert water.layout.hovermode == "x unified"
+    assert all("m³/h" in t.hovertemplate for t in water.data)
+    assert all("kW" in t.hovertemplate for t in power.data)
+
+
+def test_utility_peak_figure_has_one_panel_per_utility():
+    case, _ = harmonise_tandem_speeds(example_case())
+    base = base_results(case)
+    study = utility_peaks_vs_pacing(case, base, steps=30)
+    fig = utility_peak_figure(study, current_pacing=100.0)
+
+    assert [t.name for t in fig.data] == ["Water", "Power"]
+    water, power = fig.data
+    assert list(water.x) == [p.pacing for p in study.points]
+    assert list(water.y) == [p.peak("water").rate for p in study.points]
+    assert list(power.y) == [p.peak("power").rate for p in study.points]
+    assert (water.yaxis, power.yaxis) == ("y", "y2"), "different units, separate axes"
+    assert fig.layout.yaxis.title.text == "Peak water [m³/h]"
+    assert fig.layout.yaxis2.title.text == "Peak power [kW]"
+    assert fig.layout.xaxis2.title.text == "Pacing [s]"
+    assert "On-board descaler: 180 m³/h" in water.customdata[0]
+    assert "R1 main drive: 8000 kW" in power.customdata[0]
+    notes = [a.text for a in fig.layout.annotations]
+    assert any(n.startswith("minimum pacing") for n in notes)
+    assert "current pacing 100 s" in notes
+
+    outside = utility_peak_figure(study, current_pacing=50.0)
+    assert not any("current pacing" in a.text for a in outside.layout.annotations)
+
+
+def test_utility_peak_figure_of_a_single_utility_has_one_panel():
+    from dataclasses import replace
+
+    case, _ = harmonise_tandem_speeds(example_case())
+    water_only = replace(
+        case, utilities=tuple(r for r in case.utilities if r.utility == "water")
+    )
+    study = utility_peaks_vs_pacing(water_only, base_results(water_only), steps=10)
+    fig = utility_peak_figure(study)
+    assert [t.name for t in fig.data] == ["Water"]
+    assert fig.layout.xaxis.title.text == "Pacing [s]"
+
+
+def test_utility_peak_figure_without_a_study_says_so():
+    from dataclasses import replace
+
+    case, _ = harmonise_tandem_speeds(example_case())
+    study = utility_peaks_vs_pacing(replace(case, utilities=()), base_results(case))
+    fig = utility_peak_figure(study)
+    assert not fig.data
+    assert "No peak to show" in fig.layout.annotations[0].text
 
 
 def test_blocked_coiler_bars_are_translucent_with_passaggio_hover():

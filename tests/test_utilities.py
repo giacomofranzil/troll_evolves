@@ -239,3 +239,208 @@ def test_working_false_span_is_ignored_even_without_the_simulator():
     assert usage.empty
     assert usage.water_m3 == 0.0
     assert usage.power_kwh == 0.0
+
+
+# --- consumer names: the label of the row, else the Layout label ---------------
+
+
+def _labelled(*recipes: UtilityRecipe):
+    return replace(example_case(), utilities=tuple(recipes))
+
+
+def _span(equipment_id: str, t_in: float, t_out: float, piece_id: str = "#1") -> Occupancy:
+    return Occupancy(equipment_id, 1, t_in=t_in, t_out=t_out, piece_id=piece_id)
+
+
+def test_an_empty_label_keeps_the_layout_label():
+    case = _labelled(UtilityRecipe("DS1", UTILITY_WATER, 432.0, WHEN_OCCUPY))
+    usage = analyse_utilities(case, [_dummy_result("#1", [_span("DS1", 0.0, 10.0)])])
+
+    assert case.line.get("DS1").label == "Primary descaler"
+    assert [d.consumer for d in usage.draws] == ["Primary descaler"]
+    assert [c.consumer for c in usage.consumers] == ["Primary descaler"]
+
+
+def test_an_empty_label_falls_back_to_the_id_without_a_layout_label():
+    from hsmpace.core.model import Line
+
+    base = example_case()
+    equipment = tuple(
+        replace(e, label="") if e.id == "DS1" else e for e in base.line.equipment
+    )
+    case = replace(
+        base,
+        line=Line(equipment, base.line.sections),
+        utilities=(UtilityRecipe("DS1", UTILITY_WATER, 432.0, WHEN_OCCUPY),),
+    )
+    usage = analyse_utilities(case, [_dummy_result("#1", [_span("DS1", 0.0, 10.0)])])
+    assert [c.consumer for c in usage.consumers] == ["DS1"]
+
+
+def test_a_label_replaces_the_layout_label():
+    case = _labelled(
+        UtilityRecipe("R1", UTILITY_WATER, 180.0, WHEN_ROLLING, label="On-board descaler")
+    )
+    usage = analyse_utilities(case, [_dummy_result("#1", [_span("R1", 0.0, 10.0)])])
+
+    assert [d.consumer for d in usage.draws] == ["On-board descaler"]
+    assert usage.draws[0].equipment_id == "R1"
+    assert all("Roughing stand" not in c.consumer for c in usage.consumers)
+
+
+def test_rows_on_the_same_equipment_with_different_labels_stay_separate():
+    case = _labelled(
+        UtilityRecipe("R1", UTILITY_POWER, 8000.0, WHEN_ROLLING, label="R1 main drive"),
+        UtilityRecipe("R1", UTILITY_POWER, 600.0, WHEN_ROLLING, label="Edger E1 drive"),
+        UtilityRecipe("R1", UTILITY_WATER, 180.0, WHEN_ROLLING, label="On-board descaler"),
+    )
+    usage = analyse_utilities(case, [_dummy_result("#1", [_span("R1", 0.0, 3600.0)])])
+
+    by_name = {(c.consumer, c.utility): c for c in usage.consumers}
+    assert set(by_name) == {
+        ("R1 main drive", UTILITY_POWER),
+        ("Edger E1 drive", UTILITY_POWER),
+        ("On-board descaler", UTILITY_WATER),
+    }
+    assert by_name[("R1 main drive", UTILITY_POWER)].quantity == pytest.approx(8000.0)
+    assert by_name[("Edger E1 drive", UTILITY_POWER)].quantity == pytest.approx(600.0)
+    assert by_name[("R1 main drive", UTILITY_POWER)].peak == pytest.approx(8000.0)
+    assert by_name[("Edger E1 drive", UTILITY_POWER)].peak == pytest.approx(600.0)
+    assert all(c.equipment_ids == ("R1",) for c in usage.consumers)
+    # the total of the utility is still the sum of the two
+    assert usage.power_kwh == pytest.approx(8600.0)
+    assert usage.peak(UTILITY_POWER).rate == pytest.approx(8600.0)
+
+
+def test_rows_with_the_same_label_and_utility_are_one_entry():
+    case = _labelled(
+        UtilityRecipe("R1", UTILITY_WATER, 180.0, WHEN_ROLLING, label="On-board descaler"),
+        UtilityRecipe("R2", UTILITY_WATER, 120.0, WHEN_ROLLING, label="On-board descaler"),
+    )
+    piece = _dummy_result("#1", [_span("R1", 0.0, 20.0), _span("R2", 10.0, 40.0)])
+    usage = analyse_utilities(case, [piece])
+
+    assert len(usage.consumers) == 1
+    entry = usage.consumers[0]
+    assert entry.consumer == "On-board descaler"
+    assert entry.equipment_ids == ("R1", "R2")
+    assert entry.quantity == pytest.approx((180.0 * 20.0 + 120.0 * 30.0) / 3600.0)
+    by_t = {p.t: p.rate for p in entry.series}
+    assert by_t == pytest.approx({0.0: 180.0, 10.0: 300.0, 20.0: 120.0, 40.0: 0.0})
+    assert entry.peak == pytest.approx(300.0)
+    # the draws keep one row per span, under the shared name
+    assert [(d.equipment_id, d.consumer) for d in usage.draws] == [
+        ("R1", "On-board descaler"),
+        ("R2", "On-board descaler"),
+    ]
+
+
+def test_two_unlabelled_rows_on_one_equipment_add_up_under_the_layout_label():
+    case = _labelled(
+        UtilityRecipe("DS1", UTILITY_WATER, 400.0, WHEN_OCCUPY),
+        UtilityRecipe("DS1", UTILITY_WATER, 32.0, WHEN_OCCUPY),
+    )
+    usage = analyse_utilities(case, [_dummy_result("#1", [_span("DS1", 0.0, 10.0)])])
+    assert [(c.consumer, c.peak) for c in usage.consumers] == [("Primary descaler", 432.0)]
+
+
+def test_a_label_equal_to_a_layout_label_joins_that_consumer():
+    case = _labelled(
+        UtilityRecipe("DS1", UTILITY_WATER, 432.0, WHEN_OCCUPY),
+        UtilityRecipe("DS2", UTILITY_WATER, 288.0, WHEN_OCCUPY, label="Primary descaler"),
+    )
+    piece = _dummy_result("#1", [_span("DS1", 0.0, 10.0), _span("DS2", 5.0, 15.0)])
+    usage = analyse_utilities(case, [piece])
+    assert [(c.consumer, c.equipment_ids, c.peak) for c in usage.consumers] == [
+        ("Primary descaler", ("DS1", "DS2"), 720.0)
+    ]
+
+
+def test_the_same_label_on_water_and_power_gives_one_entry_each():
+    case = _labelled(
+        UtilityRecipe("R1", UTILITY_WATER, 180.0, WHEN_ROLLING, label="Rougher"),
+        UtilityRecipe("R1", UTILITY_POWER, 8000.0, WHEN_ROLLING, label="Rougher"),
+    )
+    usage = analyse_utilities(case, [_dummy_result("#1", [_span("R1", 0.0, 10.0)])])
+    assert [(c.consumer, c.utility) for c in usage.consumers] == [
+        ("Rougher", UTILITY_WATER),
+        ("Rougher", UTILITY_POWER),
+    ]
+
+
+def test_labels_are_compared_exactly_after_trimming():
+    case = _labelled(
+        UtilityRecipe("R1", UTILITY_WATER, 100.0, WHEN_ROLLING, label="  Descaler "),
+        UtilityRecipe("R2", UTILITY_WATER, 100.0, WHEN_ROLLING, label="Descaler"),
+        UtilityRecipe("R2", UTILITY_WATER, 100.0, WHEN_ROLLING, label="descaler"),
+    )
+    piece = _dummy_result("#1", [_span("R1", 0.0, 10.0), _span("R2", 0.0, 10.0)])
+    usage = analyse_utilities(case, [piece])
+    assert [(c.consumer, c.peak) for c in usage.consumers] == [
+        ("Descaler", 200.0),
+        ("descaler", 100.0),
+    ]
+
+
+def test_consumer_series_share_the_instants_and_add_up_to_the_total():
+    case, _ = harmonise_tandem_speeds(example_case())
+    results = sequence(case, base_results(case), case.settings.pacing)
+    usage = analyse_utilities(case, results)
+
+    for utility in (UTILITY_WATER, UTILITY_POWER):
+        total = usage.series(utility)
+        entries = usage.consumers_of(utility)
+        assert entries and total
+        for entry in entries:
+            assert [p.t for p in entry.series] == [p.t for p in total]
+        for i, point in enumerate(total):
+            assert point.rate == pytest.approx(sum(e.series[i].rate for e in entries))
+        assert total[-1].rate == 0.0
+        assert usage.total(utility) == pytest.approx(sum(e.quantity for e in entries))
+
+
+def test_the_example_shows_the_labels_and_keeps_the_layout_label_elsewhere():
+    case, _ = harmonise_tandem_speeds(example_case())
+    results = sequence(case, base_results(case), case.settings.pacing)
+    usage = analyse_utilities(case, results)
+
+    names = {(c.consumer, c.utility): c for c in usage.consumers}
+    assert names[("On-board descaler", UTILITY_WATER)].equipment_ids == ("R1", "R2")
+    assert names[("R1 main drive", UTILITY_POWER)].equipment_ids == ("R1",)
+    assert names[("Edger E1 drive", UTILITY_POWER)].equipment_ids == ("R1",)
+    assert ("Primary descaler", UTILITY_WATER) in names
+    assert ("Roughing stand R2", UTILITY_POWER) in names
+    assert not any(name == "Roughing stand R1" for name, _utility in names)
+
+
+def test_the_peak_names_the_consumers_drawing_at_that_instant():
+    case = _labelled(
+        UtilityRecipe("DS1", UTILITY_WATER, 432.0, WHEN_OCCUPY),
+        UtilityRecipe("R1", UTILITY_WATER, 180.0, WHEN_ROLLING, label="On-board descaler"),
+    )
+    piece = _dummy_result("#1", [_span("DS1", 0.0, 10.0), _span("R1", 8.0, 20.0)])
+    peak = analyse_utilities(case, [piece]).peak(UTILITY_WATER)
+
+    assert peak.rate == pytest.approx(612.0)
+    assert peak.t == pytest.approx(8.0)
+    assert peak.contributions == (("Primary descaler", 432.0), ("On-board descaler", 180.0))
+    assert analyse_utilities(case, [piece]).peak(UTILITY_POWER).rate == 0.0
+
+
+def test_json_report_lists_the_consumers_by_name():
+    case, deviations = harmonise_tandem_speeds(example_case())
+    results = sequence(case, base_results(case), case.settings.pacing)
+    analyses = analyse_sequence(results, case.settings.gap_min, case.line)
+    report = report_to_dict(case, results, analyses, deviations)
+
+    draws = report["utilities"]["draws"]
+    assert any(
+        d["equipment_id"] == "R1" and d["consumer"] == "On-board descaler" for d in draws
+    )
+    entry = next(
+        c for c in report["utilities"]["consumers"] if c["consumer"] == "On-board descaler"
+    )
+    assert entry["utility"] == "water"
+    assert entry["equipment_ids"] == ["R1", "R2"]
+    assert entry["rate_unit"] == "m³/h" and entry["quantity_unit"] == "m³"
+    assert entry["quantity"] > 0.0
