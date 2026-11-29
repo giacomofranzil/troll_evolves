@@ -564,7 +564,7 @@ def utility_rate_figure(report: UtilityReport, utility: str) -> go.Figure:
         margin=dict(b=120),
         legend=dict(y=-0.32, traceorder="normal"),
     )
-    fig.update_xaxes(title="Time [s]")
+    fig.update_xaxes(title="Time [s]", hoverformat=".1f")
     fig.update_yaxes(title=ylabel)
     return fig
 

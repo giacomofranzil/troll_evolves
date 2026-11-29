@@ -80,7 +80,7 @@ def test_run_with_scan_reports_the_utility_peaks(tmp_path, capsys):
     points = report["utility_peaks"]["points"]
     assert points[0]["pacing_s"] == report["min_feasible_pacing_s"]
     assert len(points) == example_case().settings.pacing_scan_steps
-    assert "UtilityPeaks" in load_workbook(results_path).sheetnames
+    assert {"UtilityPeaks", "UtilityPeakCharts"} <= set(load_workbook(results_path).sheetnames)
 
 
 def test_run_without_scan_does_not_study_the_peaks(tmp_path, capsys):

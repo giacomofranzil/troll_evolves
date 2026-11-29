@@ -225,6 +225,8 @@ their hover text, the per-consumer table, the list of draws and the Excel result
 * Names are compared exactly, after removing the spaces at both ends. Water and power never merge:
   the same name on both gives one entry for each.
 
+![peak simultaneous consumption versus pacing](docs/img/utility-peak-curve.png)
+
 The **peak simultaneous consumption versus pacing** sits below the utility charts on the Occupancy
 tab, one panel per utility because the units differ. At every pacing the cached single-piece
 simulations are shifted in time, the recipes are applied, and the maximum over time of the summed
@@ -233,8 +235,8 @@ rate is taken. The scan starts at the minimum feasible pacing found by the gap s
 the **Product** choice of the sidebar and, like every utility result, ignores a coiler that is only a
 passage. The product and coiler cycles are repeated for as many pieces as steady production needs,
 so the curve does not depend on the number of pieces of the sequence. `hsmpace run --scan` computes
-the same study, and the Excel results carry it on the `UtilityPeaks` sheet with one chart per
-utility.
+the same study, and the Excel results carry it as a table on the `UtilityPeaks` sheet and as one
+chart per utility on the `UtilityPeakCharts` sheet.
 
 Every input error is reported with sheet, cell and reason:
 

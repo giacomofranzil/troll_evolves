@@ -7,6 +7,7 @@ stale results.
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 from openpyxl import Workbook
@@ -45,47 +46,57 @@ def _table(wb: Workbook, title: str, header: list[str], rows: list[list]) -> Wor
 
 
 def _utility_peaks(wb: Workbook, study: UtilityPeakStudy) -> None:
-    """Peak simultaneous rate versus pacing: one table, one chart per utility."""
+    """Peak simultaneous rate versus pacing: the table, then one chart per utility.
+
+    The charts sit on a sheet of their own: next to the table they would cover
+    the list of consumers, which is longer than its column.
+    """
+    units = {u: _RATE_UNITS.get(u, "") for u in study.utilities}
     header = ["pacing [s]", "pieces in the regime"]
-    for utility in study.utilities:
-        unit = _RATE_UNITS.get(utility, "")
-        header += [f"peak {utility} [{unit}]", f"{utility} consumers at the peak"]
+    header += [f"peak {u} [{units[u]}]" for u in study.utilities]
+    header += [f"{u} consumers at the peak" for u in study.utilities]
     rows = []
     for point in study.points:
-        row: list = [round(point.pacing, 2), point.n_pieces]
-        for utility in study.utilities:
-            peak = point.peak(utility)
-            row += [
-                round(peak.rate, 3),
-                " + ".join(f"{name} {rate:g}" for name, rate in peak.contributions),
+        peaks = [point.peak(u) for u in study.utilities]
+        rows.append(
+            [round(point.pacing, 2), point.n_pieces]
+            + [round(peak.rate, 3) for peak in peaks]
+            + [
+                " + ".join(f"{name} {rate:g}" for name, rate in peak.contributions)
+                for peak in peaks
             ]
-        rows.append(row)
+        )
     ws = _table(wb, "UtilityPeaks", header, rows)
+    for i in range(len(study.utilities)):
+        ws.column_dimensions[get_column_letter(3 + len(study.utilities) + i)].width = 70
 
+    charts = wb.create_sheet("UtilityPeakCharts")
     last = len(rows) + 1
-    anchor_col = get_column_letter(len(header) + 2)
     for i, utility in enumerate(study.utilities):
-        column = 3 + 2 * i
-        ws.column_dimensions[get_column_letter(column + 1)].width = 60
         chart = ScatterChart()
         chart.title = f"Peak simultaneous {utility} versus pacing"
         chart.style = 13
-        chart.height = 8.5
-        chart.width = 18
+        chart.scatterStyle = "lineMarker"
+        chart.height = 9
+        chart.width = 22
         chart.legend = None
         chart.x_axis.title = "Pacing [s]"
-        chart.y_axis.title = f"Peak {utility} [{_RATE_UNITS.get(utility, '')}]"
+        chart.y_axis.title = f"Peak {utility} [{units[utility]}]"
         chart.x_axis.delete = False
         chart.y_axis.delete = False
-        chart.x_axis.scaling.min = float(int(study.points[0].pacing // 10) * 10)
+        chart.x_axis.scaling.min = float(math.floor(study.points[0].pacing / 10) * 10)
+        chart.x_axis.scaling.max = float(math.ceil(study.points[-1].pacing / 10) * 10)
+        chart.y_axis.scaling.min = 0.0
         series = Series(
-            Reference(ws, min_col=column, min_row=2, max_row=last),
+            Reference(ws, min_col=3 + i, min_row=2, max_row=last),
             Reference(ws, min_col=1, min_row=2, max_row=last),
             title=f"peak {utility}",
         )
         series.marker.symbol = "none"
+        # straight segments: a smoothed line overshoots at every step of the curve
+        series.smooth = False
         chart.series.append(series)
-        ws.add_chart(chart, f"{anchor_col}{2 + 18 * i}")
+        charts.add_chart(chart, f"A{1 + 19 * i}")
 
 
 def write_results(

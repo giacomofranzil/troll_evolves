@@ -266,7 +266,7 @@ def test_writing_the_results(tmp_path):
     assert {"Summary", "Events", "Occupancy", "Utilities", "Gap", "PacingCurve", "MassBalance"} <= set(
         wb.sheetnames
     )
-    assert "UtilityPeaks" not in wb.sheetnames, "no study was passed"
+    assert not {"UtilityPeaks", "UtilityPeakCharts"} & set(wb.sheetnames), "no study was passed"
     assert wb["Events"].max_row > 10
     header = [c.value for c in wb["Utilities"][1]]
     assert header[:4] == ["piece", "equipment", "consumer", "utility"]
@@ -322,13 +322,14 @@ def test_the_results_carry_the_peak_study_with_a_chart_per_utility(tmp_path):
     path = write_results(
         tmp_path / "out.xlsx", case, results, analyses, deviations, curve, best, None, study
     )
-    ws = load_workbook(path)["UtilityPeaks"]
+    wb = load_workbook(path)
+    ws = wb["UtilityPeaks"]
     assert [c.value for c in ws[1]] == [
         "pacing [s]",
         "pieces in the regime",
         "peak water [m3/h]",
-        "water consumers at the peak",
         "peak power [kW]",
+        "water consumers at the peak",
         "power consumers at the peak",
     ]
     rows = list(ws.iter_rows(min_row=2, values_only=True))
@@ -336,10 +337,17 @@ def test_the_results_carry_the_peak_study_with_a_chart_per_utility(tmp_path):
     assert rows[0][0] == pytest.approx(best.pacing, abs=0.01)
     assert rows[-1][0] == pytest.approx(case.settings.pacing_scan_max)
     assert rows[0][2] == pytest.approx(study.points[0].peak("water").rate)
-    assert rows[0][4] == pytest.approx(study.points[0].peak("power").rate)
-    assert "On-board descaler 180" in rows[0][3]
+    assert rows[0][3] == pytest.approx(study.points[0].peak("power").rate)
+    assert "On-board descaler 180" in rows[0][4]
     assert "R1 main drive 8000" in rows[0][5]
-    assert len(ws._charts) == 2, "one chart per utility: the units differ"
+
+    charts = wb["UtilityPeakCharts"]._charts
+    assert len(charts) == 2, "one chart per utility: the units differ"
+    for chart, column in zip(charts, ("C", "D")):
+        (series,) = chart.series
+        assert series.xVal.numRef.f == "'UtilityPeaks'!$A$2:$A$21"
+        assert series.yVal.numRef.f == f"'UtilityPeaks'!${column}$2:${column}$21"
+    assert not ws._charts, "the charts do not cover the table"
 
 
 def test_a_workbook_without_the_utility_label_column_still_loads(tmp_path):

@@ -554,8 +554,9 @@ GUIDE_TEXT = [
         False,
     ),
     (
-        "Peak versus pacing. The Occupancy tab of the app and the UtilityPeaks sheet "
-        "of the Excel results (hsmpace run --scan) give the maximum simultaneous "
+        "Peak versus pacing. The Occupancy tab of the app and the UtilityPeaks and "
+        "UtilityPeakCharts sheets of the Excel results (hsmpace run --scan, or the "
+        "export of the app) give the maximum simultaneous "
         "consumption of each utility as a function of the pacing: at every pacing, the "
         "largest value over time of the summed rate of all its consumers. The scan "
         "starts at the minimum feasible pacing and ends at pacing_scan_max_s, in "
