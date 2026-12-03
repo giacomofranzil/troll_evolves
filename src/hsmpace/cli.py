@@ -163,6 +163,11 @@ def _streamlit_argv(port: int, address: str) -> list[str]:
         "streamlit",
         "run",
         str(_streamlit_script()),
+        # A PyInstaller bundle has no site-packages path, so Streamlit otherwise
+        # mistakes it for a Streamlit source checkout and enables development
+        # mode. Development mode rejects our explicit server port.
+        "--global.developmentMode",
+        "false",
         "--server.port",
         str(port),
         "--server.address",
