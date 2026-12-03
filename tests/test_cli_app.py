@@ -14,6 +14,7 @@ def test_app_argv_matches_hsmpace_app_defaults():
     assert script.name == "streamlit_app.py"
     assert script.is_file()
     flags = dict(zip(argv[3::2], argv[4::2], strict=True))
+    assert flags["--global.developmentMode"] == "false"
     assert flags["--server.port"] == "8731"
     assert flags["--server.address"] == "127.0.0.1"
     assert flags["--server.headless"] == "true"
