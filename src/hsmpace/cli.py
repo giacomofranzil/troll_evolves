@@ -14,8 +14,15 @@ from pathlib import Path
 
 from .core.analysis import analyse_sequence
 from .core.contract import case_from_dict, case_to_dict, report_to_dict
-from .core.model import harmonise_tandem_speeds
-from .core.studies import base_results, gap_vs_pacing, min_feasible_pacing, monte_carlo, sequence
+from .core.model import UTILITY_RATE_UNITS, harmonise_tandem_speeds
+from .core.studies import (
+    base_results,
+    gap_vs_pacing,
+    min_feasible_pacing,
+    monte_carlo,
+    sequence,
+    utility_peaks_vs_pacing,
+)
 from .example import example_case
 from .io.excel import ValidationError, read_case, write_case, write_results
 
@@ -84,17 +91,22 @@ def _cmd_run(args: argparse.Namespace) -> int:
 
     curve = gap_vs_pacing(case, base) if args.scan else None
     best = min_feasible_pacing(case, base, curve) if args.scan else None
+    peaks = (
+        utility_peaks_vs_pacing(case, base, pacing_min=best.pacing)
+        if best is not None and case.utilities
+        else None
+    )
     mc = monte_carlo(case, runs=args.monte_carlo) if args.monte_carlo else None
 
     if args.json:
-        report = report_to_dict(case, results, analyses, deviations, curve, best, mc)
+        report = report_to_dict(case, results, analyses, deviations, curve, best, mc, peaks)
         Path(args.json).write_text(
             json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8"
         )
         print(f"JSON report written to {args.json}")
 
     if args.excel:
-        write_results(args.excel, case, results, analyses, deviations, curve, best, mc)
+        write_results(args.excel, case, results, analyses, deviations, curve, best, mc, peaks)
         print(f"Excel results written to {args.excel}")
 
     for remark in case.warnings:
@@ -126,6 +138,14 @@ def _cmd_run(args: argparse.Namespace) -> int:
         print(
             f"Minimum feasible pacing: {best.pacing:.1f} s"
             + (f" (constraint in {best.section})" if best.section else "")
+        )
+    if peaks is not None and not peaks.empty:
+        first = peaks.points[0]
+        print(
+            "Peak simultaneous consumption at the minimum feasible pacing: "
+            + ", ".join(
+                f"{u} {first.peak(u).rate:g} {UTILITY_RATE_UNITS[u]}" for u in peaks.utilities
+            )
         )
     if mc is not None:
         print(
@@ -222,7 +242,12 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("run", help="simulate and analyse the gap")
     p.add_argument("input", nargs="?", help=".xlsx or .json file (empty = built-in example)")
     p.add_argument("--pacing", type=float, help="override the pacing from the file")
-    p.add_argument("--scan", action="store_true", help="compute the gap versus pacing curve")
+    p.add_argument(
+        "--scan",
+        action="store_true",
+        help="compute the gap versus pacing curve and, with utilities, the peak "
+        "simultaneous consumption versus pacing",
+    )
     p.add_argument(
         "--monte-carlo", type=int, metavar="N", help="run N robustness draws"
     )

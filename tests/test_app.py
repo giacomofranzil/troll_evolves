@@ -43,8 +43,93 @@ def test_the_summary_metrics_are_present(app: AppTest):
 
 
 def test_the_main_charts_are_drawn(app: AppTest):
-    # space-time, gap, pacing, Gantt, water rate, power rate
-    assert len(app.get("plotly_chart")) >= 6
+    # space-time, gap, pacing, Gantt, water rate, power rate, peak versus pacing
+    assert len(app.get("plotly_chart")) >= 7
+
+
+def _consumer_table(at: AppTest):
+    """The per-consumer table of the utilities block."""
+    return next(
+        d.value for d in at.dataframe if {"consumer", "peak rate"} <= set(d.value.columns)
+    )
+
+
+def _scan_table(at: AppTest):
+    """The table behind the peak versus pacing chart."""
+    return next(d.value for d in at.dataframe if "pieces in the regime" in d.value.columns)
+
+
+def _minimum_pacing(at: AppTest) -> float:
+    """The "Minimum feasible pacing" metric, shown rounded to the second."""
+    shown = next(m for m in at.metric if m.label == "Minimum feasible pacing").value
+    return float(shown.split()[0])
+
+
+def _number_input(at: AppTest, label: str):
+    return next(n for n in at.number_input if n.label == label)
+
+
+def test_the_utilities_show_the_consumers_under_their_labels(app: AppTest):
+    table = _consumer_table(app)
+    names = list(table["consumer"])
+    assert "On-board descaler" in names
+    assert "R1 main drive" in names and "Edger E1 drive" in names
+    assert "Primary descaler" in names, "an empty label keeps the Layout label"
+    assert "Roughing stand R1" not in names
+    merged = table[table["consumer"] == "On-board descaler"].iloc[0]
+    assert merged["equipment"] == "R1, R2"
+    assert merged["rate unit"] == "m³/h"
+
+    draws = next(
+        d.value for d in app.dataframe if {"piece", "consumer", "when"} <= set(d.value.columns)
+    )
+    on_r1 = set(draws[draws["equipment"] == "R1"]["consumer"])
+    assert on_r1 == {"On-board descaler", "R1 main drive", "Edger E1 drive"}
+
+
+def test_the_peak_study_starts_at_the_minimum_feasible_pacing(app: AppTest):
+    assert "Peak simultaneous consumption versus pacing" in [s.value for s in app.subheader]
+    upper = _number_input(app, "Upper bound of the scan [s]")
+    points = _number_input(app, "Points in the scan")
+    # defaults: pacing_scan_max_s and pacing_scan_steps of the example workbook
+    assert upper.value == 300.0
+    assert points.value == 106
+
+    scan = _scan_table(app)
+    assert len(scan) == 106
+    assert scan["pacing [s]"].iloc[0] == pytest.approx(_minimum_pacing(app), abs=0.6)
+    assert scan["pacing [s]"].iloc[-1] == 300.0
+    assert {"peak water [m³/h]", "peak power [kW]"} <= set(scan.columns)
+    assert scan["peak water [m³/h]"].iloc[0] > scan["peak water [m³/h]"].iloc[-1]
+    assert "On-board descaler" in scan["water consumers at the peak"].iloc[0]
+
+
+def test_the_peak_study_bounds_are_adjustable():
+    at = AppTest.from_file(str(SCRIPT), default_timeout=180)
+    at.run()
+    _number_input(at, "Upper bound of the scan [s]").set_value(200.0).run()
+    _number_input(at, "Points in the scan").set_value(24).run()
+    assert not at.exception, [e.value for e in at.exception]
+    scan = _scan_table(at)
+    assert len(scan) == 24
+    assert scan["pacing [s]"].iloc[-1] == 200.0
+
+    _number_input(at, "Upper bound of the scan [s]").set_value(50.0).run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert any("single point" in w.value for w in at.warning)
+    assert len(_scan_table(at)) == 1
+
+
+def test_the_peak_study_follows_the_scenario():
+    at = AppTest.from_file(str(SCRIPT), default_timeout=180)
+    at.run()
+    before = _scan_table(at)["pacing [s]"].iloc[0]
+
+    at.sidebar.selectbox[0].select("P2").run()
+    assert not at.exception, [e.value for e in at.exception]
+    after = _scan_table(at)["pacing [s]"].iloc[0]
+    assert after == pytest.approx(_minimum_pacing(at), abs=0.6)
+    assert after != before, "the scan starts at the minimum pacing of the chosen product"
 
 
 def test_a_tight_pacing_produces_a_violation():

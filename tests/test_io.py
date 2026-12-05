@@ -10,7 +10,13 @@ from openpyxl import load_workbook
 from hsmpace.core.analysis import analyse_sequence
 from hsmpace.core.contract import case_from_dict, case_to_dict, report_to_dict
 from hsmpace.core.model import harmonise_tandem_speeds
-from hsmpace.core.studies import base_results, gap_vs_pacing, min_feasible_pacing, sequence
+from hsmpace.core.studies import (
+    base_results,
+    gap_vs_pacing,
+    min_feasible_pacing,
+    sequence,
+    utility_peaks_vs_pacing,
+)
 from hsmpace.core.tracking import parse_tracking
 from hsmpace.example import example_case
 from hsmpace.io_excel import ValidationError, read_case, write_case, write_results
@@ -56,10 +62,22 @@ def test_the_empty_template_has_the_sheets_and_headers(tmp_path):
     assert "relative change" in guide
     assert "Sheet Utilities" in guide
     assert "m3/h" in guide
+    assert "label is optional and names the consumer" in guide
+    assert "the same name are ONE consumer" in guide
+    assert "different names stay" in guide
+    assert "Peak versus pacing" in guide
     assert "TRoll XML" in guide
     assert "Walking beam" in guide
     assert "tunnel_furnace" in guide
     assert wb["Utilities"]["A1"].value == "equipment_id"
+    assert [c.value for c in wb["Utilities"][1]] == [
+        "equipment_id",
+        "utility",
+        "rate",
+        "when",
+        "label",
+    ]
+    assert "Empty = the Layout label" in wb["Utilities"]["E1"].comment.text
     assert wb["Utilities"].max_row == 1, "the empty template must contain no recipes"
 
 
@@ -75,6 +93,9 @@ def test_json_round_trip_preserves_the_case():
     assert payload["mill_type"] == "hsm"
     assert payload["contract_version"] == "1"
     assert payload["utilities"][0]["equipment_id"] == "DS1"
+    assert payload["utilities"][0]["label"] == ""
+    assert {"On-board descaler", "R1 main drive"} <= {u["label"] for u in payload["utilities"]}
+    assert loaded.utilities == original.utilities
     assert payload["settings"]["tunnel_furnace"] is True
 
 
@@ -245,14 +266,132 @@ def test_writing_the_results(tmp_path):
     assert {"Summary", "Events", "Occupancy", "Utilities", "Gap", "PacingCurve", "MassBalance"} <= set(
         wb.sheetnames
     )
+    assert not {"UtilityPeaks", "UtilityPeakCharts"} & set(wb.sheetnames), "no study was passed"
     assert wb["Events"].max_row > 10
+    header = [c.value for c in wb["Utilities"][1]]
+    assert header[:4] == ["piece", "equipment", "consumer", "utility"]
     totals = [
         [c.value for c in row]
         for row in wb["Utilities"].iter_rows(min_row=2)
         if row[0].value == "TOTAL"
     ]
-    assert any(r[2] == "water" and r[7] == "m3" and r[8] > 0 for r in totals)
-    assert any(r[2] == "power" and r[7] == "kWh" and r[8] > 0 for r in totals)
+    assert any(r[3] == "water" and r[8] == "m3" and r[9] > 0 for r in totals)
+    assert any(r[3] == "power" and r[8] == "kWh" and r[9] > 0 for r in totals)
+
+
+def test_the_results_name_the_consumers_by_their_label(tmp_path):
+    case, deviations = harmonise_tandem_speeds(example_case())
+    results = sequence(case, base_results(case), case.settings.pacing)
+    analyses = analyse_sequence(results, case.settings.gap_min, case.line)
+    path = write_results(tmp_path / "out.xlsx", case, results, analyses, deviations)
+    wb = load_workbook(path)
+
+    draws = [row for row in wb["Utilities"].iter_rows(min_row=2, values_only=True)]
+    on_r1 = {(r[2], r[3]) for r in draws if r[1] == "R1"}
+    assert on_r1 == {
+        ("On-board descaler", "water"),
+        ("R1 main drive", "power"),
+        ("Edger E1 drive", "power"),
+    }
+    # an empty label keeps the Layout label
+    assert {r[2] for r in draws if r[1] == "DS1"} == {"Primary descaler"}
+
+    entries = {
+        (r[0], r[1]): r for r in wb["UtilityConsumers"].iter_rows(min_row=2, values_only=True)
+    }
+    merged = entries[("On-board descaler", "water")]
+    assert merged[2] == "R1, R2"
+    assert merged[4] == "m3/h" and merged[6] == "m3" and merged[5] > 0
+    assert entries[("R1 main drive", "power")][3] == 8000
+    assert entries[("Edger E1 drive", "power")][3] == 600
+    assert ("Roughing stand R1", "power") not in entries
+    water_total = sum(r[5] for (_name, utility), r in entries.items() if utility == "water")
+    total_row = next(r for r in draws if r[0] == "TOTAL" and r[3] == "water")
+    assert water_total == pytest.approx(total_row[9], abs=1e-3)
+
+
+def test_the_results_carry_the_peak_study_with_a_chart_per_utility(tmp_path):
+    case, deviations = harmonise_tandem_speeds(example_case())
+    base = base_results(case)
+    results = sequence(case, base, case.settings.pacing)
+    analyses = analyse_sequence(results, case.settings.gap_min, case.line)
+    curve = gap_vs_pacing(case, base)
+    best = min_feasible_pacing(case, base, curve)
+    study = utility_peaks_vs_pacing(case, base, pacing_min=best.pacing, steps=20)
+
+    path = write_results(
+        tmp_path / "out.xlsx", case, results, analyses, deviations, curve, best, None, study
+    )
+    wb = load_workbook(path)
+    ws = wb["UtilityPeaks"]
+    assert [c.value for c in ws[1]] == [
+        "pacing [s]",
+        "pieces in the regime",
+        "peak water [m3/h]",
+        "peak power [kW]",
+        "water consumers at the peak",
+        "power consumers at the peak",
+    ]
+    rows = list(ws.iter_rows(min_row=2, values_only=True))
+    assert len(rows) == 20
+    assert rows[0][0] == pytest.approx(best.pacing, abs=0.01)
+    assert rows[-1][0] == pytest.approx(case.settings.pacing_scan_max)
+    assert rows[0][2] == pytest.approx(study.points[0].peak("water").rate)
+    assert rows[0][3] == pytest.approx(study.points[0].peak("power").rate)
+    assert "On-board descaler 180" in rows[0][4]
+    assert "R1 main drive 8000" in rows[0][5]
+
+    charts = wb["UtilityPeakCharts"]._charts
+    assert len(charts) == 2, "one chart per utility: the units differ"
+    for chart, column in zip(charts, ("C", "D")):
+        (series,) = chart.series
+        assert series.xVal.numRef.f == "'UtilityPeaks'!$A$2:$A$21"
+        assert series.yVal.numRef.f == f"'UtilityPeaks'!${column}$2:${column}$21"
+    assert not ws._charts, "the charts do not cover the table"
+
+
+def test_a_workbook_without_the_utility_label_column_still_loads(tmp_path):
+    """The label column came later: a workbook written before it gives the same result."""
+    from dataclasses import replace
+
+    path = write_case(example_case(), tmp_path / "no_label.xlsx")
+    wb = load_workbook(path)
+    ws = wb["Utilities"]
+    header = [c.value for c in ws[1]]
+    ws.delete_cols(header.index("label") + 1)
+    wb.save(path)
+
+    loaded = read_case(path)
+    assert not loaded.warnings
+    assert all(recipe.label == "" for recipe in loaded.utilities)
+    assert loaded.utilities == tuple(
+        replace(recipe, label="") for recipe in example_case().utilities
+    )
+    names = {loaded.consumer_name(recipe) for recipe in loaded.utilities}
+    assert "Roughing stand R1" in names and "On-board descaler" not in names
+
+
+def test_the_other_sheets_still_require_their_label_column(tmp_path):
+    path = write_case(example_case(), tmp_path / "no_layout_label.xlsx")
+    wb = load_workbook(path)
+    ws = wb["Layout"]
+    header = [c.value for c in ws[1]]
+    ws.delete_cols(header.index("label") + 1)
+    wb.save(path)
+
+    with pytest.raises(ValidationError, match="missing column: 'label'"):
+        read_case(path)
+
+
+def test_utility_labels_round_trip_through_excel(tmp_path):
+    path = write_case(example_case(), tmp_path / "labels.xlsx")
+    ws = load_workbook(path)["Utilities"]
+    rows = list(ws.iter_rows(min_row=2, values_only=True))
+    assert ("R1", "water", 180, "rolling", "On-board descaler") in rows
+    assert ("DS1", "water", 432, "occupy", None) in rows
+
+    loaded = read_case(path)
+    assert loaded.utilities == example_case().utilities
 
 
 def test_the_json_report_carries_segments_and_outcomes():
@@ -272,6 +411,21 @@ def test_the_json_report_carries_segments_and_outcomes():
     assert report["gaps"][0]["ok"] is True
     assert report["utilities"]["water_m3"] > 0.0
     assert report["utilities"]["power_kwh"] > 0.0
+    assert "utility_peaks" not in report
+
+    best = min_feasible_pacing(case, base)
+    study = utility_peaks_vs_pacing(case, base, pacing_min=best.pacing, steps=5)
+    with_study = report_to_dict(case, results, analyses, deviations, utility_peaks=study)
+    json.dumps(with_study)
+    peaks = with_study["utility_peaks"]
+    assert peaks["pacing_min_s"] == pytest.approx(best.pacing)
+    assert peaks["product_cycle"] == ["P1", "P2", "P1"]
+    assert peaks["rate_units"] == {"water": "m³/h", "power": "kW"}
+    assert len(peaks["points"]) == 5
+    first = peaks["points"][0]
+    assert first["pacing_s"] == pytest.approx(best.pacing)
+    assert first["peaks"]["water"]["rate"] == pytest.approx(study.points[0].peak("water").rate)
+    assert {"consumer": "On-board descaler", "rate": 180.0} in first["peaks"]["water"]["consumers"]
     occupancy = report["pieces"][0]["occupancy"]
     assert any(o["equipment_id"].startswith("DC") and "working" in o for o in occupancy)
 
@@ -349,6 +503,15 @@ def test_an_older_workbook_without_the_utilities_sheet_still_loads(tmp_path):
 
     loaded = read_case(path)
     assert loaded.utilities == ()
+
+
+def test_json_utilities_without_a_label_default_to_the_layout_label():
+    payload = case_to_dict(example_case())
+    for recipe in payload["utilities"]:
+        del recipe["label"]
+    loaded = case_from_dict(payload)
+    assert all(recipe.label == "" for recipe in loaded.utilities)
+    assert loaded.consumer_name(loaded.utilities[0]) == "Primary descaler"
 
 
 def test_json_without_utilities_defaults_to_empty():

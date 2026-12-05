@@ -120,6 +120,17 @@ Status labels:
 - Blocked/passage occupancy consumes neither water nor power.
 - P2 water consumption is not automatically a thermal heat-transfer boundary condition.
 
+#### Consumer names and peak versus pacing
+
+- A recipe may carry a `label`. The utilities output is grouped by utility and name, where the name
+  is the label or, when empty, the Layout label of the equipment. Same name: one consumer, rates
+  and totals add, also across equipment. Different names: separate consumers, also on the same
+  equipment. Names are compared exactly; water and power never merge.
+- Peak simultaneous consumption versus pacing is a post-process on the cached single-piece results.
+  It starts at the minimum feasible pacing and reuses the upper bound and the number of points of
+  the gap scan as defaults. It reports the peak of steady production: the product and coiler cycles
+  are repeated until the periodic regime is reached, so it does not depend on `n_pieces`.
+
 ## 3. P3 — Thermal model
 
 ### 3.1 Strategic role

@@ -7,23 +7,30 @@ stale results.
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 from openpyxl import Workbook
+from openpyxl.chart import Reference, ScatterChart, Series
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
+from openpyxl.worksheet.worksheet import Worksheet
 
 from ...core.analysis import GapAnalysis, mass_balance
-from ...core.model import Case, MassFlowDeviation
+from ...core.model import UTILITY_POWER, UTILITY_WATER, Case, MassFlowDeviation
 from ...core.simulate import PieceResult
-from ...core.studies import MonteCarloResult, PacingPoint
+from ...core.studies import MonteCarloResult, PacingPoint, UtilityPeakStudy
 from ...core.utilities import analyse_utilities
 
 _HEADER_FILL = PatternFill("solid", fgColor="1F3864")
 _HEADER_FONT = Font(color="FFFFFF", bold=True)
 
+# plain ASCII units, as in the rest of the workbook
+_RATE_UNITS = {UTILITY_WATER: "m3/h", UTILITY_POWER: "kW"}
+_QUANTITY_UNITS = {UTILITY_WATER: "m3", UTILITY_POWER: "kWh"}
 
-def _table(wb: Workbook, title: str, header: list[str], rows: list[list]) -> None:
+
+def _table(wb: Workbook, title: str, header: list[str], rows: list[list]) -> Worksheet:
     ws = wb.create_sheet(title)
     for col, name in enumerate(header, start=1):
         cell = ws.cell(row=1, column=col, value=name)
@@ -35,6 +42,61 @@ def _table(wb: Workbook, title: str, header: list[str], rows: list[list]) -> Non
         for c, value in enumerate(row, start=1):
             ws.cell(row=r, column=c, value=value)
     ws.freeze_panes = "A2"
+    return ws
+
+
+def _utility_peaks(wb: Workbook, study: UtilityPeakStudy) -> None:
+    """Peak simultaneous rate versus pacing: the table, then one chart per utility.
+
+    The charts sit on a sheet of their own: next to the table they would cover
+    the list of consumers, which is longer than its column.
+    """
+    units = {u: _RATE_UNITS.get(u, "") for u in study.utilities}
+    header = ["pacing [s]", "pieces in the regime"]
+    header += [f"peak {u} [{units[u]}]" for u in study.utilities]
+    header += [f"{u} consumers at the peak" for u in study.utilities]
+    rows = []
+    for point in study.points:
+        peaks = [point.peak(u) for u in study.utilities]
+        rows.append(
+            [round(point.pacing, 2), point.n_pieces]
+            + [round(peak.rate, 3) for peak in peaks]
+            + [
+                " + ".join(f"{name} {rate:g}" for name, rate in peak.contributions)
+                for peak in peaks
+            ]
+        )
+    ws = _table(wb, "UtilityPeaks", header, rows)
+    for i in range(len(study.utilities)):
+        ws.column_dimensions[get_column_letter(3 + len(study.utilities) + i)].width = 70
+
+    charts = wb.create_sheet("UtilityPeakCharts")
+    last = len(rows) + 1
+    for i, utility in enumerate(study.utilities):
+        chart = ScatterChart()
+        chart.title = f"Peak simultaneous {utility} versus pacing"
+        chart.style = 13
+        chart.scatterStyle = "lineMarker"
+        chart.height = 9
+        chart.width = 22
+        chart.legend = None
+        chart.x_axis.title = "Pacing [s]"
+        chart.y_axis.title = f"Peak {utility} [{units[utility]}]"
+        chart.x_axis.delete = False
+        chart.y_axis.delete = False
+        chart.x_axis.scaling.min = float(math.floor(study.points[0].pacing / 10) * 10)
+        chart.x_axis.scaling.max = float(math.ceil(study.points[-1].pacing / 10) * 10)
+        chart.y_axis.scaling.min = 0.0
+        series = Series(
+            Reference(ws, min_col=3 + i, min_row=2, max_row=last),
+            Reference(ws, min_col=1, min_row=2, max_row=last),
+            title=f"peak {utility}",
+        )
+        series.marker.symbol = "none"
+        # straight segments: a smoothed line overshoots at every step of the curve
+        series.smooth = False
+        chart.series.append(series)
+        charts.add_chart(chart, f"A{1 + 19 * i}")
 
 
 def write_results(
@@ -46,6 +108,7 @@ def write_results(
     curve: list[PacingPoint] | None = None,
     min_pacing: PacingPoint | None = None,
     mc: MonteCarloResult | None = None,
+    utility_peaks: UtilityPeakStudy | None = None,
 ) -> Path:
     path = Path(path)
     wb = Workbook()
@@ -117,6 +180,7 @@ def write_results(
             [
                 "piece",
                 "equipment",
+                "consumer",
                 "utility",
                 "when",
                 "in [s]",
@@ -129,6 +193,7 @@ def write_results(
                 [
                     d.piece_id,
                     d.equipment_id,
+                    d.consumer,
                     d.utility,
                     d.when,
                     round(d.t_in, 2),
@@ -140,10 +205,37 @@ def write_results(
                 for d in usage.draws
             ]
             + [
-                ["TOTAL", "", "water", "", "", "", "", "m3", round(usage.water_m3, 4)],
-                ["TOTAL", "", "power", "", "", "", "", "kWh", round(usage.power_kwh, 4)],
+                ["TOTAL", "", "", "water", "", "", "", "", "m3", round(usage.water_m3, 4)],
+                ["TOTAL", "", "", "power", "", "", "", "", "kWh", round(usage.power_kwh, 4)],
             ],
         )
+        _table(
+            wb,
+            "UtilityConsumers",
+            [
+                "consumer",
+                "utility",
+                "equipment",
+                "peak rate",
+                "rate unit",
+                "quantity",
+                "quantity unit",
+            ],
+            [
+                [
+                    c.consumer,
+                    c.utility,
+                    ", ".join(c.equipment_ids),
+                    round(c.peak, 3),
+                    _RATE_UNITS.get(c.utility, ""),
+                    round(c.quantity, 4),
+                    _QUANTITY_UNITS.get(c.utility, ""),
+                ]
+                for c in usage.consumers
+            ],
+        )
+    if utility_peaks is not None and not utility_peaks.empty:
+        _utility_peaks(wb, utility_peaks)
 
     _table(
         wb,

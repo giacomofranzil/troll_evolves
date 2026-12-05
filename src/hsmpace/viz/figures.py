@@ -9,6 +9,7 @@ a collision reads as two bands touching rather than as four lines crossing.
 from __future__ import annotations
 
 import plotly.graph_objects as go
+from plotly.subplots import make_subplots
 
 from ..core.analysis import GapAnalysis
 from ..core.kinematics import (
@@ -16,9 +17,17 @@ from ..core.kinematics import (
     interpolated_trajectory,
     material_coordinate_trajectory,
 )
-from ..core.model import KIND_COILER, KIND_COILBOX, KIND_STAND, UTILITY_WATER, Case
+from ..core.model import (
+    KIND_COILER,
+    KIND_COILBOX,
+    KIND_STAND,
+    UTILITY_POWER,
+    UTILITY_RATE_UNITS,
+    UTILITY_WATER,
+    Case,
+)
 from ..core.simulate import PieceResult
-from ..core.studies import MonteCarloResult, PacingPoint
+from ..core.studies import MonteCarloResult, PacingPoint, UtilityPeakStudy
 from ..core.tracking import TrackingSeries
 from ..core.utilities import UtilityReport
 
@@ -32,6 +41,10 @@ PALETTE = [
     "#8c564b",
     "#e377c2",
 ]
+
+# consumers of one utility can outnumber the pieces of a sequence
+_CONSUMER_PALETTE = [*PALETTE, "#bcbd22", "#7f7f7f", "#aec7e8", "#ffbb78"]
+_UTILITY_NAMES = {UTILITY_WATER: "Water", UTILITY_POWER: "Power"}
 
 _GRID = "rgba(0,0,0,0.08)"
 
@@ -484,9 +497,15 @@ def monte_carlo_figure(mc: MonteCarloResult, gap_min: float) -> go.Figure:
 
 
 def utility_rate_figure(report: UtilityReport, utility: str) -> go.Figure:
-    """Piecewise-constant instantaneous rate of one utility over the sequence."""
-    series = report.water_series if utility == UTILITY_WATER else report.power_series
-    ylabel = "Water [m³/h]" if utility == UTILITY_WATER else "Power [kW]"
+    """Piecewise-constant instantaneous rate of one utility over the sequence.
+
+    The consumers are stacked under their names (recipe label, else the Layout
+    label); the line on top is their sum, and its hover text lists the
+    consumers drawing at that instant.
+    """
+    series = report.series(utility)
+    unit = UTILITY_RATE_UNITS.get(utility, "")
+    ylabel = f"{_UTILITY_NAMES.get(utility, utility.capitalize())} [{unit}]"
     title = (
         "Instantaneous water"
         if utility == UTILITY_WATER
@@ -503,17 +522,148 @@ def utility_rate_figure(report: UtilityReport, utility: str) -> go.Figure:
             y=0.5,
         )
         return _layout(fig, title, height=320)
+    consumers = report.consumers_of(utility)
+    for i, consumer in enumerate(consumers):
+        color = _CONSUMER_PALETTE[i % len(_CONSUMER_PALETTE)]
+        fig.add_trace(
+            go.Scatter(
+                x=[p.t for p in consumer.series],
+                y=[p.rate for p in consumer.series],
+                mode="lines",
+                line=dict(shape="hv", width=0.8, color=color),
+                fillcolor=_rgba(color, 0.55),
+                stackgroup="consumers",
+                name=consumer.consumer,
+                hoverinfo="skip",
+            )
+        )
     fig.add_trace(
         go.Scatter(
             x=[p.t for p in series],
             y=[p.rate for p in series],
             mode="lines",
-            line=dict(shape="hv", width=2, color="#1f77b4"),
-            name=ylabel,
-            hovertemplate="t %{x:.1f} s<br>%{y:.1f}<extra></extra>",
+            line=dict(shape="hv", width=2, color="#222"),
+            name="Total",
+            customdata=[
+                "<br>".join(
+                    f"{c.consumer}: {c.series[i].rate:g} {unit}"
+                    for c in consumers
+                    if c.series[i].rate > 0.0
+                )
+                or "no consumer"
+                for i in range(len(series))
+            ],
+            hovertemplate=f"t %{{x:.1f}} s<br>total %{{y:.1f}} {unit}"
+            "<br>%{customdata}<extra></extra>",
         )
     )
-    _layout(fig, title, height=320)
-    fig.update_xaxes(title="Time [s]")
+    _layout(fig, title, height=400)
+    # one label per instant, on the total; the legend below the axis title
+    fig.update_layout(
+        hovermode="x",
+        margin=dict(b=120),
+        legend=dict(y=-0.32, traceorder="normal"),
+    )
+    fig.update_xaxes(title="Time [s]", hoverformat=".1f")
     fig.update_yaxes(title=ylabel)
+    return fig
+
+
+def _pacing_marks(
+    study: UtilityPeakStudy, current_pacing: float | None
+) -> list[tuple[float, dict, str]]:
+    """Vertical lines of the peak chart: minimum feasible and current pacing."""
+    marks: list[tuple[float, dict, str]] = []
+    if study.pacing_min is not None:
+        marks.append(
+            (
+                study.pacing_min,
+                dict(color="#2ca02c", width=1.5, dash="dot"),
+                f"minimum pacing {study.pacing_min:.1f} s",
+            )
+        )
+    lo, hi = study.points[0].pacing, study.points[-1].pacing
+    if current_pacing is not None and lo <= current_pacing <= hi:
+        marks.append(
+            (
+                current_pacing,
+                dict(color="#333", width=1.2),
+                f"current pacing {current_pacing:.0f} s",
+            )
+        )
+    return marks
+
+
+def utility_peak_figure(
+    study: UtilityPeakStudy, current_pacing: float | None = None
+) -> go.Figure:
+    """Peak simultaneous consumption versus pacing, one panel per utility.
+
+    Water and power have different units, so each utility gets its own panel
+    on a shared pacing axis.
+    """
+    title = "Peak simultaneous consumption versus pacing"
+    if study.empty:
+        fig = go.Figure()
+        fig.add_annotation(
+            text="No peak to show: no utility recipe, or no feasible pacing in the scan.",
+            showarrow=False,
+            xref="paper",
+            yref="paper",
+            x=0.5,
+            y=0.5,
+        )
+        return _layout(fig, title, height=320)
+
+    rows = len(study.utilities)
+    fig = make_subplots(rows=rows, cols=1, shared_xaxes=True, vertical_spacing=0.09)
+    pacings = [p.pacing for p in study.points]
+    for row, utility in enumerate(study.utilities, start=1):
+        unit = UTILITY_RATE_UNITS.get(utility, "")
+        name = _UTILITY_NAMES.get(utility, utility.capitalize())
+        color = PALETTE[(row - 1) % len(PALETTE)]
+        peaks = [p.peak(utility) for p in study.points]
+        fig.add_trace(
+            go.Scatter(
+                x=pacings,
+                y=[peak.rate for peak in peaks],
+                mode="lines+markers",
+                line=dict(color=color, width=2),
+                marker=dict(size=4, color=color),
+                name=name,
+                customdata=[
+                    "<br>".join(f"{who}: {rate:g} {unit}" for who, rate in peak.contributions)
+                    or "no consumer"
+                    for peak in peaks
+                ],
+                hovertemplate=f"pacing %{{x:.1f}} s<br>peak {name.lower()} %{{y:.1f}} {unit}"
+                "<br>%{customdata}<extra></extra>",
+            ),
+            row=row,
+            col=1,
+        )
+        fig.update_yaxes(
+            title=f"Peak {name.lower()} [{unit}]", rangemode="tozero", row=row, col=1
+        )
+        for x, line, _text in _pacing_marks(study, current_pacing):
+            fig.add_vline(x=x, line=line, row=row, col=1)
+
+    _layout(fig, title, height=260 * rows + 130, top=100)
+    fig.update_layout(showlegend=False)
+    fig.update_xaxes(title="Pacing [s]", row=rows, col=1)
+    # the labels of the vertical lines sit above the top panel, on two levels,
+    # so that they cover neither the curves nor each other
+    for level, (x, line, text) in enumerate(_pacing_marks(study, current_pacing)):
+        fig.add_annotation(
+            x=x,
+            xref="x",
+            y=1.0,
+            yref="paper",
+            yshift=4 + 15 * level,
+            text=text,
+            showarrow=False,
+            xanchor="left",
+            yanchor="bottom",
+            font=dict(size=11, color=line["color"]),
+        )
     return fig

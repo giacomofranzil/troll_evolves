@@ -63,3 +63,29 @@ def test_run_still_rejects_a_wrong_pattern(tmp_path, capsys):
     err = capsys.readouterr().err
     assert "Simulation!" in err
     assert "'DC9' is not a coiler in the layout" in err
+
+
+def test_run_with_scan_reports_the_utility_peaks(tmp_path, capsys):
+    source = write_case(example_case(), tmp_path / "case.xlsx")
+    report_path = tmp_path / "report.json"
+    results_path = tmp_path / "results.xlsx"
+    code = main(
+        ["run", str(source), "--scan", "--json", str(report_path), "--excel", str(results_path)]
+    )
+    out = capsys.readouterr().out
+
+    assert code == 0
+    assert "Peak simultaneous consumption at the minimum feasible pacing: water" in out
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    points = report["utility_peaks"]["points"]
+    assert points[0]["pacing_s"] == report["min_feasible_pacing_s"]
+    assert len(points) == example_case().settings.pacing_scan_steps
+    assert {"UtilityPeaks", "UtilityPeakCharts"} <= set(load_workbook(results_path).sheetnames)
+
+
+def test_run_without_scan_does_not_study_the_peaks(tmp_path, capsys):
+    source = write_case(example_case(), tmp_path / "case.xlsx")
+    report_path = tmp_path / "report.json"
+    assert main(["run", str(source), "--json", str(report_path)]) == 0
+    assert "Peak simultaneous" not in capsys.readouterr().out
+    assert "utility_peaks" not in json.loads(report_path.read_text(encoding="utf-8"))
